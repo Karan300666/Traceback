@@ -1,0 +1,157 @@
+import asyncio
+import math
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+import structlog
+from google.oauth2.credentials import Credentials
+
+from app.agent.evidence import Evidence
+from app.agent.plan import SearchStep, Source
+from app.agent.state import AgentState
+from app.core.config import get_settings
+from app.db.models import Provider
+from app.db.session import SessionLocal
+from app.memory.recall import recall_memories
+from app.services.connections import (
+    NeedsReconnect,
+    NotConnected,
+    TokenRefreshFailed,
+    get_valid_access_token,
+    refresh_after_unauthorized
+)
+from app.services.embeddings import embed_document, embed_query
+from app.tools.gmail import search_gmail
+from app.tools.notion import search_notion
+
+log = structlog.get_logger()
+
+MAX_EVIDENCE = 8
+EMBED_CONCURRENCY = 5
+
+
+async def memory_search(payload: dict[str, Any]) -> dict[str, Any]:
+    query = payload.get("memory_query")
+    user_id = payload.get("user_id")
+    if not query or not user_id:
+        return {"memories": []}
+    try:
+        async with SessionLocal() as session:
+            recalled = await recall_memories(session, uuid.UUID(user_id), query)
+    except Exception:
+        log.exception("memory_search_failed")
+        return {"memories": [], "errors": ["long-term memory could not be searched"]}
+    log.info(
+        "memory_recalled",
+        count=len(recalled),
+        scores=[round(r.similarity, 3) for r in recalled],
+    )
+    return {"memories": [f"[{r.type.value}] {r.text}" for r in recalled]}
+
+
+async def fetch_source(payload: dict[str, Any]) -> dict[str, Any]:
+    step: SearchStep = payload["step"]
+    name = step.source.value
+    try:
+        if step.source == Source.GMAIL:
+            access_token = await get_valid_access_token(
+                uuid.UUID(payload["user_id"]), Provider.GMAIL
+            )
+            items = await search_gmail(step, Credentials(token=access_token))
+        elif step.source == Source.NOTION:
+            user_id = uuid.UUID(payload["user_id"])
+            token = await get_valid_access_token(user_id, Provider.NOTION)
+            try:
+                items = await search_notion(step, token)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 401:
+                    raise
+                # Notion rejected the token: refresh once and retry.
+                token = await refresh_after_unauthorized(user_id, Provider.NOTION, token)
+                items = await search_notion(step, token)
+        else:
+            return {"errors": [f"{name} search is not built yet"]}
+        return {"evidence": items}
+    except NotConnected:
+        return {"errors": [f"{name} is not connected"]}
+    except NeedsReconnect:
+        return {"errors": [f"{name} needs to be reconnected by the user"]}
+    except TokenRefreshFailed:
+        return {"errors": [f"{name} could not be refreshed right now"]}
+    except httpx.HTTPStatusError as exc:
+        log.warning("fetch_http_error", source=name, status=exc.response.status_code)
+        return {"errors": [f"{name} returned HTTP {exc.response.status_code}"]}
+    except Exception as exc:
+        log.exception("fetch_failed", source=name)
+        return {"errors": [f"{name} could not be searched ({type(exc).__name__})"]}
+
+
+async def merge_evidence(state: AgentState) -> dict[str, Any]:
+    seen: set[str] = set()
+    merged = []
+    for item in state.get("evidence", []):
+        if item.ref not in seen:
+            seen.add(item.ref)
+            merged.append(item)
+    return {"merged": merged}
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
+    norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    return dot / norm if norm else 0.0
+
+
+def _newest_first(items: list[Evidence]) -> list[Evidence]:
+    oldest = datetime.min.replace(tzinfo=UTC)
+    return sorted(items, key=lambda e: e.timestamp or oldest, reverse=True)
+
+
+def _assign_cite_ids(items: list[Evidence]) -> list[Evidence]:
+    counters: dict[str, int] = {}
+    ranked = []
+    for item in items:
+        prefix = item.source.value.upper()
+        counters[prefix] = counters.get(prefix, 0) + 1
+        ranked.append(item.model_copy(update={"cite_id": f"{prefix}-{counters[prefix]}"}))
+    return ranked
+
+
+async def _score(question: str, items: list[Evidence]) -> list[tuple[Evidence, float]]:
+    sem = asyncio.Semaphore(EMBED_CONCURRENCY)
+
+    async def embed_item(item: Evidence) -> list[float]:
+        async with sem:
+            return await embed_document(f"{item.title}\n{item.snippet}")
+
+    query_vector, *item_vectors = await asyncio.gather(
+        embed_query(question), *(embed_item(item) for item in items)
+    )
+    return [
+        (item, _cosine(query_vector, vector))
+        for item, vector in zip(items, item_vectors, strict=True)
+    ]
+
+
+async def rank_results(state: AgentState) -> dict[str, Any]:
+    merged = state.get("merged", [])
+    if not merged:
+        return {"ranked": []}
+    try:
+        scored = await _score(state["question"], merged)
+    except Exception:
+        log.exception("ranking_failed_fallback")
+        top = _newest_first(merged)[:MAX_EVIDENCE]
+    else:
+        scored.sort(key=lambda pair: pair[1], reverse=True)
+        threshold = get_settings().evidence_min_similarity
+        log.info(
+            "evidence_ranked",
+            scores=[round(score, 3) for _, score in scored],
+            threshold=threshold,
+        )
+        top = [item for item, score in scored if score >= threshold][:MAX_EVIDENCE]
+    return {"ranked": _assign_cite_ids(top)}
+   

@@ -1,0 +1,53 @@
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException
+
+from app.agent.graph import graph
+from app.api.deps import get_current_user_id
+from app.api.limits import limit_chat
+from app.db.models import MessageRole
+from app.jobs.enqueue import enqueue_turn_followups
+from app.schemas.chat import ChatRequest, ChatResponse
+from app.services import connections, conversations
+
+router = APIRouter(prefix="/chat", tags=["chat"])
+
+
+
+@router.post("", response_model=ChatResponse, dependencies=[Depends(limit_chat)])
+async def chat(
+    body: ChatRequest,
+    user_id: Annotated[uuid.UUID, Depends(get_current_user_id)],
+) -> ChatResponse:
+    if body.conversation_id is None:
+        conversation_id = await conversations.create_conversation(user_id)
+    else:
+        if not await conversations.conversation_exists(user_id, body.conversation_id):
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        conversation_id = body.conversation_id
+
+    user_message_id = await conversations.add_message(
+        conversation_id, MessageRole.USER, body.question
+    )
+    result = await graph.ainvoke(
+        {
+            "question": body.question,
+            "user_id": str(user_id),
+            "conversation_id": str(conversation_id),
+            "user_message_id": str(user_message_id),
+            "connected": await connections.connected_sources(user_id),
+        }
+    )
+    answer = result["answer"]
+    assistant_message_id = await conversations.add_message(
+        conversation_id, MessageRole.ASSISTANT, answer
+    )
+    await enqueue_turn_followups(user_id, conversation_id, user_message_id, assistant_message_id)
+    return ChatResponse(
+        answer=answer,
+        route=result["plan"].route.value,
+        sources=result.get("sources", []),
+        conversation_id=conversation_id,
+        check=result["citation_check"],
+    )

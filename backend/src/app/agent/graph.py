@@ -1,0 +1,67 @@
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Send
+
+from app.agent.nodes.answer import generate_answer, return_answer
+from app.agent.nodes.check import check_citations
+from app.agent.nodes.context import load_context
+from app.agent.nodes.planner import planner_node
+from app.agent.nodes.retrieval import (
+    fetch_source,
+    memory_search,
+    merge_evidence,
+    rank_results,
+)
+from app.agent.plan import Route
+from app.agent.state import AgentState
+
+
+def route_after_plan(state: AgentState) -> list[Send] | str:
+    plan = state["plan"]
+    sends: list[Send] = []
+    if plan.route in (Route.MEMORY, Route.BOTH):
+        sends.append(
+            Send(
+                "memory_search",
+                {"memory_query": plan.memory_query, "user_id": state.get("user_id")},
+            )
+        )
+    if plan.route in (Route.EXTERNAL, Route.BOTH):
+        sends.extend(
+            Send("fetch_source", {"step": step, "user_id": state["user_id"]})
+            for step in plan.steps
+        )
+    return sends or "generate_answer"
+
+
+def build_graph():  # type: ignore[no-untyped-def]
+    builder = StateGraph(AgentState)
+
+    builder.add_node("load_context", load_context)
+    builder.add_node("planner", planner_node)
+    builder.add_node("memory_search", memory_search)
+    builder.add_node("fetch_source", fetch_source)
+    builder.add_node("merge_evidence", merge_evidence)
+    builder.add_node("rank_results", rank_results)
+    builder.add_node("generate_answer", generate_answer)
+    builder.add_node("check_citations", check_citations)
+    builder.add_node("return_answer", return_answer)
+
+    builder.add_edge(START, "load_context")
+    builder.add_edge("load_context", "planner")
+    builder.add_conditional_edges(
+        "planner",
+        route_after_plan,
+        ["memory_search", "fetch_source", "generate_answer"],
+    )
+    builder.add_edge("memory_search", "merge_evidence")
+    builder.add_edge("fetch_source", "merge_evidence")
+    builder.add_edge("merge_evidence", "rank_results")
+    builder.add_edge("rank_results", "generate_answer")
+    builder.add_edge("generate_answer", "check_citations")
+    builder.add_edge("check_citations", "return_answer")
+    builder.add_edge("return_answer", END)
+
+    return builder.compile()
+
+
+graph = build_graph()
