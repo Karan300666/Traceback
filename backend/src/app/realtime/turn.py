@@ -9,6 +9,7 @@ from app.agent.graph import graph
 from app.agent.plan import RetrievalPlan
 from app.db.models import MessageRole
 from app.jobs.enqueue import enqueue_turn_followups
+from app.schemas.conversations import TurnMetadata
 from app.services import connections, conversations
 
 log = structlog.get_logger()
@@ -52,7 +53,9 @@ async def run_turn(user_id: uuid.UUID, item: QueuedAsk, emit: Emit) -> None:
     turn_id = item.turn_id
     try:
         if item.conversation_id is None:
-            conversation_id = await conversations.create_conversation(user_id)
+            conversation_id = await conversations.create_conversation(
+                user_id, conversations.make_title(item.question)
+            )
         elif await conversations.conversation_exists(user_id, item.conversation_id):
             conversation_id = item.conversation_id
         else:
@@ -85,8 +88,11 @@ async def run_turn(user_id: uuid.UUID, item: QueuedAsk, emit: Emit) -> None:
                     await emit(_plan_event(turn_id, update["plan"]))
 
         answer: str = result["answer"]
+        meta = TurnMetadata.build(
+            result["plan"], result.get("sources", []), result["citation_check"]
+        ).to_json()
         assistant_message_id = await conversations.add_message(
-            conversation_id, MessageRole.ASSISTANT, answer
+            conversation_id, MessageRole.ASSISTANT, answer, meta
         )
         await enqueue_turn_followups(user_id, conversation_id, user_message_id, assistant_message_id)
 
@@ -95,10 +101,11 @@ async def run_turn(user_id: uuid.UUID, item: QueuedAsk, emit: Emit) -> None:
                 "type": "answer",
                 "turn_id": turn_id,
                 "conversation_id": str(conversation_id),
+                "message_id": str(assistant_message_id),
                 "answer": answer,
-                "route": result["plan"].route.value,
-                "sources": [e.model_dump(mode="json") for e in result.get("sources", [])],
-                "check": result["citation_check"].model_dump(mode="json"),
+                "route": meta["route"],
+                "sources": meta["sources"],
+                "check": meta["check"],
             }
         )
         await emit({"type": "done", "turn_id": turn_id})

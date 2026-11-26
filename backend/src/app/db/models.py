@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
@@ -8,17 +9,16 @@ from sqlalchemy import (
     Enum,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
     func,
-    Integer,
 )
-from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
-from typing import Any
 
 EMBEDDING_DIMENSIONS = 1536
 
@@ -89,6 +89,7 @@ class Conversation(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
+    title: Mapped[str | None] = mapped_column(String(80))
     summary: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -100,7 +101,7 @@ class Conversation(Base):
 
 class Message(Base):
     __tablename__ = "messages"
-    meta: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     conversation_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("conversations.id", ondelete="CASCADE")
@@ -114,6 +115,8 @@ class Message(Base):
         )
     )
     content: Mapped[str] = mapped_column(Text)
+    # The column is named "metadata"; that attribute name is reserved by SQLAlchemy.
+    meta: Mapped[dict[str, Any] | None] = mapped_column("metadata", JSONB)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

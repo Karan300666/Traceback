@@ -9,10 +9,10 @@ from app.api.limits import limit_chat
 from app.db.models import MessageRole
 from app.jobs.enqueue import enqueue_turn_followups
 from app.schemas.chat import ChatRequest, ChatResponse
+from app.schemas.conversations import TurnMetadata
 from app.services import connections, conversations
 
 router = APIRouter(prefix="/chat", tags=["chat"])
-
 
 
 @router.post("", response_model=ChatResponse, dependencies=[Depends(limit_chat)])
@@ -21,7 +21,9 @@ async def chat(
     user_id: Annotated[uuid.UUID, Depends(get_current_user_id)],
 ) -> ChatResponse:
     if body.conversation_id is None:
-        conversation_id = await conversations.create_conversation(user_id)
+        conversation_id = await conversations.create_conversation(
+            user_id, conversations.make_title(body.question)
+        )
     else:
         if not await conversations.conversation_exists(user_id, body.conversation_id):
             raise HTTPException(status_code=404, detail="Conversation not found")
@@ -40,14 +42,16 @@ async def chat(
         }
     )
     answer = result["answer"]
+    sources = result.get("sources", [])
+    meta = TurnMetadata.build(result["plan"], sources, result["citation_check"])
     assistant_message_id = await conversations.add_message(
-        conversation_id, MessageRole.ASSISTANT, answer
+        conversation_id, MessageRole.ASSISTANT, answer, meta.to_json()
     )
     await enqueue_turn_followups(user_id, conversation_id, user_message_id, assistant_message_id)
     return ChatResponse(
         answer=answer,
-        route=result["plan"].route.value,
-        sources=result.get("sources", []),
+        route=meta.route.value,
+        sources=sources,
         conversation_id=conversation_id,
-        check=result["citation_check"],
+        check=meta.check,
     )

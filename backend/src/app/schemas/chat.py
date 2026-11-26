@@ -16,11 +16,4 @@ class ChatResponse(BaseModel):
     route: str
     sources: list[Evidence]
     conversation_id: uuid.UUID
-
-
-class ChatResponse(BaseModel):
-    answer: str
-    route: str
-    sources: list[Evidence]
-    conversation_id: uuid.UUID
     check: AnswerCheck
