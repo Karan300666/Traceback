@@ -1,15 +1,16 @@
 "use client";
 
 import {
+  ChevronsDown,
   Laptop,
   LogOut,
   MessageSquare,
   Moon,
+  Plug,
   Plus,
   Search,
-  Sun,
   Shield,
-  Plug
+  Sun,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
@@ -34,9 +35,10 @@ import {
   CommandList,
   CommandSeparator,
 } from "@/components/ui/command";
-import { mockConversations } from "@/lib/mock-data";
-import { notify } from "@/lib/notify";
+import { useConversations } from "@/components/conversations/conversations-provider";
 import { logout } from "@/lib/actions/auth";
+import { conversationLabel } from "@/lib/chat/convert";
+import { notify } from "@/lib/notify";
 
 interface PaletteContextValue {
   open: boolean;
@@ -60,6 +62,7 @@ export function CommandPaletteProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
   const { setTheme } = useTheme();
   const [, startLogout] = useTransition();
+  const conversations = useConversations();
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -96,19 +99,35 @@ export function CommandPaletteProvider({ children }: { children: ReactNode }) {
               <Plus />
               New chat
             </CommandItem>
-            {mockConversations.map((conversation) => (
-              <CommandItem
-                key={conversation.id}
-                value={`conversation ${conversation.summary ?? "new chat"} ${conversation.id}`}
-                onSelect={() => run(() => router.push("/chat"))}
-              >
-                <MessageSquare />
-                <span className="truncate">
-                  {conversation.summary ?? "New chat"}
-                </span>
-              </CommandItem>
-            ))}
           </CommandGroup>
+
+          {conversations.items.length > 0 && (
+            <CommandGroup heading="Conversations">
+              {conversations.items.map((conversation) => {
+                const label = conversationLabel(conversation);
+                return (
+                  <CommandItem
+                    key={conversation.id}
+                    value={`conversation ${label} ${conversation.id}`}
+                    onSelect={() => run(() => router.push(`/chat/${conversation.id}`))}
+                  >
+                    <MessageSquare />
+                    <span className="truncate">{label}</span>
+                  </CommandItem>
+                );
+              })}
+              {conversations.hasMore && (
+                <CommandItem
+                  value="load more conversations"
+                  disabled={conversations.loading}
+                  onSelect={conversations.loadMore}
+                >
+                  <ChevronsDown />
+                  {conversations.loading ? "Loading…" : "Load more conversations"}
+                </CommandItem>
+              )}
+            </CommandGroup>
+          )}
 
           <CommandSeparator />
           <CommandGroup heading="Theme">

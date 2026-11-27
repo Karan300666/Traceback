@@ -6,9 +6,14 @@ conversations and messages, so no test data is left behind.
 """
 
 import asyncio
+import os
 import sys
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+
+# Never send test traces to Logfire, even when backend/.env has a token.
+# Set before any app import: settings and Logfire are configured at import time.
+os.environ["LOGFIRE_TOKEN"] = ""
 
 import httpx
 import pytest

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRef } from "react";
+import { useRef, useSyncExternalStore } from "react";
 
 import { Logo } from "@/components/brand/logo";
 import { RollText } from "@/components/home/roll-text";
@@ -12,10 +12,15 @@ import { gsap, SplitText, useGSAP } from "@/lib/gsap";
 const LINK =
   "group w-fit text-sm text-muted-foreground transition-colors hover:text-foreground";
 
+const subscribeNever = () => () => {};
+const currentYear = () => new Date().getFullYear();
+const noYearOnServer = () => null;
+
 export function SiteFooter() {
   const root = useRef<HTMLElement>(null);
   const scrollTo = useScrollTo();
-  const year = new Date().getFullYear();
+  // Read in the browser only: the page is prerendered, so a build-time year would go stale.
+  const year = useSyncExternalStore(subscribeNever, currentYear, noYearOnServer);
 
   useGSAP(
     () => {
@@ -88,7 +93,7 @@ export function SiteFooter() {
         </p>
       </div>
       <div className="space-y-1">
-        <p>© {year} Traceback</p>
+        <p>© {year ?? ""} Traceback</p>
         <p className="max-w-xl text-xs">
           To write an answer, the relevant search results are sent to our AI
           provider. Your conversations are saved to your account.

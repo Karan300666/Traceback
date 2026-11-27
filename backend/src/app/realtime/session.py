@@ -1,13 +1,11 @@
 import asyncio
 import uuid
-from collections import deque
 from typing import Any
 
 from fastapi import WebSocket
 
 from app.realtime.turn import QueuedAsk, run_turn
 
-MAX_WAITING = 1
 CLOSE_REPLACED = 4001
 
 
@@ -15,16 +13,12 @@ class UserSession:
     def __init__(self, user_id: uuid.UUID) -> None:
         self.user_id = user_id
         self.ws: WebSocket | None = None
-        self.queue: deque[QueuedAsk] = deque()
         self.worker: asyncio.Task[None] | None = None
         self._send_lock = asyncio.Lock()
 
     @property
     def busy(self) -> bool:
         return self.worker is not None
-
-    def has_room(self) -> bool:
-        return not self.busy or len(self.queue) < MAX_WAITING
 
     async def emit(self, event: dict[str, Any]) -> None:
         ws = self.ws
@@ -37,24 +31,16 @@ class UserSession:
             if self.ws is ws:
                 self.ws = None
 
-    def submit(self, item: QueuedAsk) -> int | None:
-        """0 = starts now, 1 = waiting, None = the queue is full."""
-        if not self.busy:
-            self.worker = asyncio.create_task(self._drain(item))
-            return 0
-        if len(self.queue) >= MAX_WAITING:
-            return None
-        self.queue.append(item)
-        return len(self.queue)
+    def submit(self, item: QueuedAsk) -> bool:
+        """Start the question now. False if one is already running: one at a time per user."""
+        if self.busy:
+            return False
+        self.worker = asyncio.create_task(self._run(item))
+        return True
 
-    async def _drain(self, first: QueuedAsk) -> None:
+    async def _run(self, item: QueuedAsk) -> None:
         try:
-            item = first
-            while True:
-                await run_turn(self.user_id, item, self.emit)
-                if not self.queue:
-                    break
-                item = self.queue.popleft()
+            await run_turn(self.user_id, item, self.emit)
         finally:
             self.worker = None
             _cleanup(self)

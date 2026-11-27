@@ -41,9 +41,37 @@ export interface AnswerCheck {
 
 export interface ConversationSummary {
     id: string;
+    title: string | null;
+    summary: string | null;
     created_at: string;
     updated_at: string;
-    summary: string | null;
+}
+
+export interface ConversationPage {
+    items: ConversationSummary[];
+    next_cursor: string | null;
+}
+
+/** What the backend stores on an assistant message (`messages.metadata`). */
+export interface TurnMetadata {
+    route: Route;
+    plan: Plan;
+    sources: Evidence[];
+    check: AnswerCheck;
+}
+
+/** One message from GET /conversations/{id}/messages. */
+export interface ApiMessage {
+    id: string;
+    role: "user" | "assistant";
+    content: string;
+    created_at: string;
+    metadata: TurnMetadata | null;
+}
+
+export interface MessagePage {
+    items: ApiMessage[];
+    next_cursor: string | null;
 }
 
 export interface UserMessage {
@@ -63,3 +91,35 @@ export interface AssistantMessage {
 }
 
 export type ChatMessage = UserMessage | AssistantMessage;
+
+// ---------- WebSocket protocol (backend app/api/routes/ws.py, app/realtime/turn.py) ----------
+
+export type ChatErrorCode =
+    | "busy" // another question is still being answered: one at a time
+    | "rate_limited"
+    | "conversation_not_found"
+    | "run_failed"
+    | "bad_message"
+    | "unknown_message_type";
+
+export type ServerEvent =
+    | { type: "started"; turn_id: string; conversation_id: string }
+    | ({ type: "plan"; turn_id: string } & Plan)
+    | {
+          type: "answer";
+          turn_id: string;
+          conversation_id: string;
+          message_id: string;
+          answer: string;
+          route: Route;
+          sources: Evidence[];
+          check: AnswerCheck;
+      }
+    | { type: "done"; turn_id: string }
+    | { type: "error"; code: ChatErrorCode; turn_id?: string; retry_after?: number }
+    | { type: "pong" };
+
+/** Events delivered to the view that asked a question. `connection_lost` is generated locally. */
+export type TurnEvent =
+    | Exclude<ServerEvent, { type: "pong" }>
+    | { type: "connection_lost"; reason: "dropped" | "replaced" };

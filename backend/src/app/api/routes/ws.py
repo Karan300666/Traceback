@@ -59,8 +59,9 @@ async def _safe_close(websocket: WebSocket, code: int) -> None:
 
 async def _enqueue(session: UserSession, ask: AskMessage) -> None:
     turn_id = uuid.uuid4().hex
-    if not session.has_room():
-        await session.emit({"type": "error", "turn_id": turn_id, "code": "queue_full"})
+    # One question at a time per user: reject, do not queue, while another is running.
+    if session.busy:
+        await session.emit({"type": "error", "turn_id": turn_id, "code": "busy"})
         return
 
     uid = str(session.user_id)
@@ -80,13 +81,11 @@ async def _enqueue(session: UserSession, ask: AskMessage) -> None:
         )
         return
 
-    position = session.submit(
+    started = session.submit(
         QueuedAsk(turn_id=turn_id, question=ask.question, conversation_id=ask.conversation_id)
     )
-    if position is None:
-        await session.emit({"type": "error", "turn_id": turn_id, "code": "queue_full"})
-    elif position > 0:
-        await session.emit({"type": "queued", "turn_id": turn_id, "position": position})
+    if not started:  # another question started while the rate limit was checked
+        await session.emit({"type": "error", "turn_id": turn_id, "code": "busy"})
 
 
 async def _handle_message(session: UserSession, message: Any) -> None:

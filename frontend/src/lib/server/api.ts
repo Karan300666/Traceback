@@ -51,6 +51,10 @@ async function send<T>(path: string, init: RequestInit): Promise<ApiResult<T>> {
     };
   }
 
+  if (response.status === 204) {
+    return { ok: true, status: 204, data: undefined as T };
+  }
+
   try {
     const data = (await response.json()) as T;
     return { ok: true, status: response.status, data };

@@ -1,9 +1,11 @@
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import structlog
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.engine import CursorResult
+from sqlalchemy.orm import aliased
 
 from app.db.models import Conversation, Message, MessageRole
 from app.db.session import SessionLocal
@@ -62,6 +64,50 @@ async def add_message(
         )
         await session.commit()
         return message.id
+
+
+async def remove_unanswered_question(
+    user_id: uuid.UUID, conversation_id: uuid.UUID, message_id: uuid.UUID
+) -> bool:
+    """Delete a turn's user message after the run failed, so a retry leaves no duplicate.
+
+    Only deletes a user message in the user's own conversation that has no assistant
+    message at or after it. If anything has been answered since, it is kept.
+    """
+    answer = aliased(Message)
+    owned = select(Conversation.id).where(
+        Conversation.id == conversation_id, Conversation.user_id == user_id
+    )
+    has_answer = (
+        select(answer.id)
+        .where(
+            answer.conversation_id == Message.conversation_id,
+            answer.role == MessageRole.ASSISTANT,
+            answer.created_at >= Message.created_at,
+        )
+        .exists()
+    )
+    async with SessionLocal() as session:
+        result = cast(
+            "CursorResult[Any]",
+            await session.execute(
+                delete(Message).where(
+                    Message.id == message_id,
+                    Message.conversation_id == conversation_id,
+                    Message.conversation_id.in_(owned),
+                    Message.role == MessageRole.USER,
+                    ~has_answer,
+                )
+            ),
+        )
+        await session.commit()
+    removed = result.rowcount > 0
+    log.info(
+        "unanswered_question_removed" if removed else "unanswered_question_kept",
+        conversation_id=str(conversation_id),
+        message_id=str(message_id),
+    )
+    return removed
 
 
 async def load_thread_context(

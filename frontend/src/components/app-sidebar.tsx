@@ -1,15 +1,11 @@
 "use client";
 
-import {
-  ChevronsUpDown,
-  LogOut,
-  MessageSquare,
-  Plus,
-  Shield,
-  Plug,
-} from "lucide-react";
+import { ChevronsUpDown, LogOut, Plug, Plus, Shield } from "lucide-react";
 import Link from "next/link";
+import { useTransition } from "react";
+
 import { Logo } from "@/components/brand/logo";
+import { ConversationList } from "@/components/conversations/conversation-list";
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
@@ -31,9 +27,6 @@ import {
   SidebarMenuItem,
   SidebarRail,
 } from "@/components/ui/sidebar";
-import { APP_NAME } from "@/lib/config";
-import { useTransition } from "react";
-
 import { logout } from "@/lib/actions/auth";
 
 export function AppSidebar({
@@ -69,7 +62,7 @@ export function AppSidebar({
         <SidebarGroup>
           <SidebarGroupLabel>Conversations</SidebarGroupLabel>
           <SidebarGroupContent>
-            <SidebarMenu></SidebarMenu>
+            <ConversationList />
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>

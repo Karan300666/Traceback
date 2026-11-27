@@ -1,0 +1,47 @@
+import type { ApiMessage, ChatMessage, ConversationSummary } from "@/lib/types";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TITLE_MAX_CHARS = 80;
+
+export function isUuid(value: unknown): value is string {
+    return typeof value === "string" && UUID.test(value);
+}
+
+/** Same rule as the backend's make_title, so a new chat's title matches before a reload. */
+export function makeTitle(question: string): string | null {
+    const title = question.split(/\s+/).filter(Boolean).join(" ").slice(0, TITLE_MAX_CHARS).trimEnd();
+    return title || null;
+}
+
+export function conversationLabel(conversation: Pick<ConversationSummary, "title">): string {
+    return conversation.title ?? "Untitled conversation";
+}
+
+/** Turns a stored message into what MessageView renders, so history looks like a live answer. */
+export function toChatMessage(message: ApiMessage): ChatMessage {
+    if (message.role === "user") {
+        return { id: message.id, role: "user", content: message.content };
+    }
+    const meta = message.metadata;
+    if (meta) {
+        return {
+            id: message.id,
+            role: "assistant",
+            answer: message.content,
+            route: meta.route,
+            plan: meta.plan,
+            sources: meta.sources,
+            check: meta.check,
+        };
+    }
+    // Answers saved before metadata existed: plain text, no trace, sources or citation warning.
+    return {
+        id: message.id,
+        role: "assistant",
+        answer: message.content,
+        route: "no_retrieval",
+        plan: null,
+        sources: [],
+        check: { checked: false, sentences: [{ text: message.content, verified: true, issues: [] }] },
+    };
+}

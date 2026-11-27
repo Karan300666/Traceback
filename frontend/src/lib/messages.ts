@@ -29,6 +29,27 @@ export const LOGIN_NOTICES: Record<string, string> = {
 
 export const SIGN_IN_CODE_TTL_TEXT = "10 minutes";
 
+export const CHAT_MESSAGES = {
+  busy: "Wait for the answer to your current question before asking another.",
+  waitForAnswer: "Traceback is answering. You can send your next question when it is done.",
+  conversationNotFound: "This conversation no longer exists.",
+  runFailed: "We could not answer that question.",
+  runFailedDetail: "Something went wrong while answering. You can try again.",
+  rateLimitedInline: "You are asking too quickly. You can retry when the timer ends.",
+  badMessage: "That question could not be sent.",
+  unexpected: "Something went wrong. Please try again.",
+  connectionLost: "The connection dropped while answering.",
+  connectionLostDetail: "If the answer finished, it was saved. Reload to see it.",
+  movedToOtherTab: "This question continued in your other Traceback tab.",
+  openElsewhere: "Traceback is open in another tab.",
+  reconnecting: "Connection lost. Reconnecting…",
+  cannotConnect: "We could not connect to Traceback.",
+  notConfigured: "Chat is not configured: NEXT_PUBLIC_WS_URL is missing.",
+  conversationsUnavailable: "Your conversations could not be loaded.",
+  deleteFailed: "The conversation could not be deleted. Please try again.",
+  deleted: "Conversation deleted.",
+} as const;
+
 export const LOGIN_ERRORS: Record<string, string> = {
   google_cancelled: "Google sign-in was cancelled.",
   google_failed: "We could not sign you in with Google. Please try again.",
