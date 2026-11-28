@@ -2,39 +2,53 @@
 
 import { ChevronsUpDown, LogOut, Plug, Plus, Shield } from "lucide-react";
 import Link from "next/link";
-import { useTransition } from "react";
+import { useTransition, type MouseEvent } from "react";
 
 import { Logo } from "@/components/brand/logo";
 import { ConversationList } from "@/components/conversations/conversation-list";
+import { useSidebarPeek } from "@/components/layout/sidebar-peek";
+import { SidebarResizer } from "@/components/layout/sidebar-resizer";
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
-  SidebarGroup,
-  SidebarGroupContent,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarRail,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { logout } from "@/lib/actions/auth";
 
 export function AppSidebar({
   user,
+  width,
 }: {
   user: { name: string; email: string };
+  /** Initial desktop width in px (from the sidebar_width cookie). */
+  width: number;
 }) {
   const [loggingOut, startLogout] = useTransition();
+  const { peeking, enter, leave } = useSidebarPeek();
+  const { isMobile, setOpenMobile } = useSidebar();
+
+  // Phones: the panel slides over the page, so close it once a link is chosen (new chat, a
+  // conversation, a settings page); otherwise it keeps covering the page that just opened.
+  const closeOnPhoneNavigation = (event: MouseEvent) => {
+    if (isMobile && (event.target as HTMLElement).closest("a[href]")) setOpenMobile(false);
+  };
+  const closeOnPhone = () => {
+    if (isMobile) setOpenMobile(false);
+  };
   const initials =
     user.name
       .split(" ")
@@ -43,9 +57,13 @@ export function AppSidebar({
       .slice(0, 2)
       .toUpperCase() || "?";
   return (
-    <Sidebar>
-      <SidebarHeader>
-        <div className="px-2 py-1">
+    <Sidebar
+      // Desktop only: on phones the sidebar is a slide-over sheet, which takes no such props.
+      {...(isMobile ? {} : { "data-peek": peeking ? "true" : undefined, onPointerEnter: enter, onPointerLeave: leave })}
+    >
+      <SidebarHeader onClick={closeOnPhoneNavigation}>
+        {/* Desktop: room on the left for the fixed panel button (PanelToggle). */}
+        <div className="flex h-10 items-center px-2 md:pl-11">
           <Logo />
         </div>
         <SidebarMenu>
@@ -58,20 +76,20 @@ export function AppSidebar({
         </SidebarMenu>
       </SidebarHeader>
 
-      <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupLabel>Conversations</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <ConversationList />
-          </SidebarGroupContent>
-        </SidebarGroup>
+      {/* Scrolls on its own between the fixed header and account footer; slim scrollbar on hover. */}
+      <SidebarContent className="sidebar-scroll" onClick={closeOnPhoneNavigation}>
+        <ConversationList />
       </SidebarContent>
 
       <SidebarFooter>
         <SidebarMenu>
           <SidebarMenuItem>
             <DropdownMenu>
+              {/* Opens on hover (desktop); click, tap and keyboard still work. */}
               <DropdownMenuTrigger
+                openOnHover
+                delay={60}
+                closeDelay={220}
                 render={
                   <SidebarMenuButton size="lg">
                     <Avatar className="size-8 rounded-lg">
@@ -92,11 +110,12 @@ export function AppSidebar({
               <DropdownMenuContent
                 side="top"
                 align="start"
-                className="min-w-56"
+                className="w-(--anchor-width) min-w-60"
               >
                 <DropdownMenuItem
                   render={<Link href="/settings/security" />}
                   nativeButton={false}
+                  onClick={closeOnPhone}
                 >
                   <Shield />
                   Security
@@ -104,10 +123,12 @@ export function AppSidebar({
                 <DropdownMenuItem
                   render={<Link href="/settings/connections" />}
                   nativeButton={false}
+                  onClick={closeOnPhone}
                 >
                   <Plug />
                   Connections
                 </DropdownMenuItem>
+                <DropdownMenuSeparator />
                 <DropdownMenuItem
                   disabled={loggingOut}
                   onClick={() => {
@@ -124,7 +145,7 @@ export function AppSidebar({
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>
-      <SidebarRail />
+      <SidebarResizer initialWidth={width} />
     </Sidebar>
   );
 }

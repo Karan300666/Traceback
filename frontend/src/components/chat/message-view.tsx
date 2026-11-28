@@ -1,15 +1,25 @@
 import { TriangleAlert } from "lucide-react";
 
+import { CopyButton } from "@/components/chat/copy-button";
 import { SentenceView } from "@/components/chat/sentence-view";
 import { SourcesList } from "@/components/chat/sources-list";
 import { TraceBlock } from "@/components/chat/trace-block";
+import { plainAnswerText } from "@/lib/chat/convert";
 import type { ChatMessage } from "@/lib/types";
 
 export function MessageView({ message }: { message: ChatMessage }) {
     if (message.role === "user") {
         return (
-            <div className="ml-auto max-w-[85%] rounded-2xl bg-primary px-4 py-2 whitespace-pre-wrap text-primary-foreground">
-                {message.content}
+            <div className="group/message ml-auto flex max-w-[85%] flex-col items-end gap-1">
+                <div className="rounded-2xl bg-primary px-4 py-2 whitespace-pre-wrap text-primary-foreground">
+                    {message.content}
+                </div>
+                {/* Shown on hover or keyboard focus; always on touch screens (no hover). */}
+                <CopyButton
+                    text={message.content}
+                    label="Copy message"
+                    className="opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+                />
             </div>
         );
     }
@@ -34,6 +44,9 @@ export function MessageView({ message }: { message: ChatMessage }) {
                 </p>
             )}
             <SourcesList sources={message.sources} />
+            <div className="-ml-1.5 flex items-center gap-1">
+                <CopyButton text={plainAnswerText(message.answer)} label="Copy answer" />
+            </div>
         </div>
     );
 }

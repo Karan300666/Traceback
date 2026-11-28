@@ -115,63 +115,22 @@ body {
   color: var(--foreground);
 }
 
-/* Circular theme transition */
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation: none;
-  mix-blend-mode: normal;
-}
-
-::view-transition-old(root) {
-  z-index: 1;
-}
-
-::view-transition-new(root) {
-  z-index: 2;
-  animation: theme-reveal 650ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-@keyframes theme-reveal {
-  from {
-    clip-path: circle(0px at var(--theme-x, 50%) var(--theme-y, 50%));
-  }
-
-  to {
-    clip-path: circle(var(--theme-radius, 150vmax) at var(--theme-x, 50%) var(--theme-y, 50%));
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-
-  ::view-transition-old(root),
-  ::view-transition-new(root) {
-    animation: none;
-  }
-}
-
-
-/* Full-screen theme reveal */
-html {
-  background: var(--background);
-
-}
-
-body {
-  background: var(--background);
-}
-
+/* Theme switch (ModeToggle): the new theme grows as a circle from the button over the old one.
+   --theme-x / --theme-y / --theme-radius are set by the button right before the transition. */
 ::view-transition-group(root) {
   animation-duration: 700ms;
 }
 
 ::view-transition-old(root) {
-  animation: theme-old 700ms ease both;
   z-index: 1;
+  animation: none; /* the old theme stays put underneath */
+  mix-blend-mode: normal;
 }
 
 ::view-transition-new(root) {
-  animation: theme-reveal 700ms cubic-bezier(0.16, 1, 0.3, 1) both;
   z-index: 2;
+  mix-blend-mode: normal;
+  animation: theme-reveal 700ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @keyframes theme-reveal {
@@ -184,9 +143,113 @@ body {
   }
 }
 
-@keyframes theme-old {
+/* Last, so it wins over the rules above. */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
+  }
+}
+
+html {
+  background: var(--background);
+}
+
+/* Peek: the collapsed chat history panel slides in over the page while hovered (not pinned).
+   Unlayered, so it wins over the component's "hidden off-canvas" position utilities. */
+[data-slot="sidebar-container"][data-peek="true"] {
+  left: 0;
+  z-index: 40;
+  border-right: 1px solid var(--sidebar-border);
+  box-shadow: 0 24px 60px -20px rgb(0 0 0 / 0.35);
+}
+
+/* While the chat history panel is being resized: no width animation (it would lag behind the
+   pointer), a resize cursor everywhere and no accidental text selection. */
+html[data-sidebar-resizing] {
+  user-select: none;
+}
+
+html[data-sidebar-resizing] * {
+  cursor: col-resize !important;
+}
+
+html[data-sidebar-resizing] [data-slot="sidebar-gap"],
+html[data-sidebar-resizing] [data-slot="sidebar-container"] {
+  transition: none !important;
+}
+
+/* Chat history panel: a slim scrollbar that shows while the pointer is over the list.
+   Two classes, so this wins over the shared sidebar's `no-scrollbar`. */
+.sidebar-scroll.no-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+.sidebar-scroll.no-scrollbar:hover,
+.sidebar-scroll.no-scrollbar:focus-within {
+  scrollbar-color: color-mix(in oklab, var(--foreground) 22%, transparent) transparent;
+}
+
+.sidebar-scroll.no-scrollbar::-webkit-scrollbar {
+  display: block;
+  width: 8px;
+}
+
+.sidebar-scroll.no-scrollbar::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 9999px;
+  background-clip: padding-box;
+  background-color: transparent;
+}
+
+.sidebar-scroll.no-scrollbar:hover::-webkit-scrollbar-thumb {
+  background-color: color-mix(in oklab, var(--foreground) 22%, transparent);
+}
+
+/* Account pages: warm paper, a soft violet glow and fine grain (decorative only). */
+.auth-backdrop {
+  background-color: var(--background);
+  background-image:
+    radial-gradient(60rem 28rem at 50% -8rem, color-mix(in oklab, var(--brand-violet) 16%, transparent), transparent 70%),
+    radial-gradient(40rem 24rem at 100% 100%, color-mix(in oklab, var(--brand-violet) 7%, transparent), transparent 70%);
+}
+
+.auth-backdrop::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0.22;
+  mix-blend-mode: multiply;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.dark .auth-backdrop::before {
+  opacity: 0.12;
+  mix-blend-mode: screen;
+}
+
+/* The accent word's underline draws itself in once. */
+.auth-underline path {
+  stroke-dasharray: 220;
+  stroke-dashoffset: 220;
+  animation: auth-underline 900ms cubic-bezier(0.65, 0, 0.35, 1) 450ms forwards;
+}
+
+@keyframes auth-underline {
   to {
-    opacity: 0.96;
+    stroke-dashoffset: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-underline path {
+    animation: none;
+    stroke-dashoffset: 0;
   }
 }
 

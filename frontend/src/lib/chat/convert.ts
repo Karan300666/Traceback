@@ -45,3 +45,14 @@ export function toChatMessage(message: ApiMessage): ChatMessage {
         check: { checked: false, sentences: [{ text: message.content, verified: true, issues: [] }] },
     };
 }
+
+const CITATION_TAGS = /\s*\[[A-Z]+-\d+(?:\s*,\s*[A-Z]+-\d+)*\]/g;
+
+/** An answer as clean text for copying: citation tags like [GMAIL-1] removed. */
+export function plainAnswerText(answer: string): string {
+    return answer
+        .replace(CITATION_TAGS, "")
+        .replace(/[ \t]+([.,;:!?])/g, "$1")
+        .replace(/[ \t]{2,}/g, " ")
+        .trim();
+}
