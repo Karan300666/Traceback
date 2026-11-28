@@ -1,7 +1,7 @@
 # Traceback
 
-Workplace assistant: answers questions from the user's Gmail and Notion (Jira planned) with
-verified citations and long-term memory.
+Workplace assistant: answers questions from the user's Gmail, Notion and Jira with verified
+citations and long-term memory.
 
 - `backend/`: FastAPI, SQLAlchemy (async), Alembic, LangGraph agent, Procrastinate jobs, Postgres + pgvector, Redis. Python 3.11, managed with `uv`.
 - `frontend/`: Next.js 16 (App Router), React 19, Tailwind 4, shadcn/Base UI. Managed with `pnpm`. Read `frontend/AGENTS.md` before writing Next.js code: this version differs from older docs.
@@ -29,6 +29,34 @@ verified citations and long-term memory.
 
 `NEXT_PUBLIC_*` values are inlined into the browser bundle at build time: never put a secret in one, and rebuild after changing it.
 
+## AI provider (OpenAI)
+
+All model calls go through `backend/src/app/services/llm.py` (Responses API: `responses.create`, and `responses.parse` with a Pydantic `text_format`) and `embeddings.py` (`text-embedding-3-small`, 1536 dimensions to match the pgvector columns). Settings in `backend/.env`:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OPENAI_API_KEY` | **required, secret** | The app does not start without it. |
+| `OPENAI_MODEL_FAST` | `gpt-5.4-mini-2026-03-17` | Planner, citation judge, memory extraction and conflicts, summaries. |
+| `OPENAI_MODEL_ANSWER` | `gpt-5.4-2026-03-05` | The answer (`tier="answer"`, passed only by `generate_answer`). |
+| `OPENAI_REASONING_EFFORT_FAST` / `_ANSWER` | `none` / `low` | Both models accept none, low, medium, high, xhigh. |
+| `LLM_TIMEOUT_SECONDS`, `LLM_MAX_RETRIES`, `TURN_TIMEOUT_SECONDS` | `45`, `1`, `150` | Per request, SDK retries, whole question. |
+| `MEMORY_MIN_SIMILARITY`, `MEMORY_CANDIDATE_SIMILARITY`, `MEMORY_DUPLICATE_SIMILARITY`, `EVIDENCE_MIN_SIMILARITY`, `EVIDENCE_RELATIVE_MARGIN` | see `config.py` | Embedding thresholds: re-tune with `scripts/similarity_check.py` when the embedding model changes. |
+
+Rules: never send `temperature` (reasoning models may reject it); keep static instructions in `system` and only variable content in `prompt` (prompt caching); refusals, empty or incomplete output raise `LLMOutputError` (a `ValueError`, which callers already retry or fall back on); every structured-output schema must be valid for strict mode (all fields required, optional ones nullable, no defaults).
+
+Scripts (from `backend/`): `scripts/similarity_check.py` (threshold tuning), `scripts/compare_answer_models.py` (10 sample questions through the answer step with both models: answers, tokens, cost), `scripts/reset_ai_data.py --yes` (one-off dev cleanup: deletes all memories and conversations; refuses in production).
+
+## Sources (Gmail, Notion, Jira)
+
+OAuth flows live in `backend/src/app/services/connections.py` (one state per flow, bound to the user and provider, usable once; tokens encrypted at rest; refresh under a Redis lock; on a 401, `refresh_after_unauthorized` reuses a token another request just got). Search tools: `backend/src/app/tools/{gmail,notion,jira}.py`; all log counts only, never search terms.
+
+Jira (Atlassian OAuth 2.0 3LO) settings in `backend/.env`: `JIRA_CLIENT_ID`, `JIRA_CLIENT_SECRET`, `JIRA_REDIRECT_URI` (default `http://localhost:3000/connect/jira/callback`). Create the app at developer.atlassian.com/console/myapps with the Jira API scopes `read:jira-work` and `read:jira-user` and that callback URL.
+
+- Atlassian uses rotating refresh tokens: every refresh returns a new refresh token, which must replace the stored one (a bad one gets 403 `invalid_grant` and the connection becomes `needs_reconnect`).
+- After connecting, the account's Jira sites come from accessible-resources (only those with `read:jira-work`). One site is used directly; several put the connection in `needs_site` until the user picks one on the Connections page (`GET /connections/jira/sites`, `PUT /connections/jira/site`).
+- The model never writes JQL: `tools/jira.py` builds it from the planner's fields, keeps only safe characters in search words, quotes and escapes every value, and always adds a restriction (the `/rest/api/3/search/jql` endpoint requires a bounded query).
+- Atlassian documents no token revocation endpoint for 3LO apps: disconnecting deletes our tokens, and the UI points the user to id.atlassian.com/manage-profile/apps.
+
 ## Observability (Pydantic Logfire)
 
 Backend settings in `backend/.env` (all optional):
@@ -37,12 +65,11 @@ Backend settings in `backend/.env` (all optional):
 |---|---|---|
 | `LOGFIRE_TOKEN` | unset | Write token. Unset: nothing is sent. The API and worker can share one token. |
 | `ENVIRONMENT` | `development` | Shown on every trace, to filter dev from production. |
-| `LOGFIRE_CAPTURE_LLM_CONTENT` | `false` | `true` records Gemini prompts and replies. They contain users' emails and pages: local debugging only. |
-| `GEMINI_FALLBACK_MODELS`, `LLM_TIMEOUT_SECONDS`, `TURN_TIMEOUT_SECONDS` | see `config.py` | Model fallback order and time limits. |
 
 Setup lives in `backend/src/app/core/observability.py` and `frontend/src/instrumentation.ts`. Rules:
 
 - Never put question, answer, prompt, email or page text in a span or log. Record ids, counts, routes, model names and error codes.
+- OpenAI calls are traced by manual spans in `llm.py` / `embeddings.py` (call type, model, effort, tokens incl. cached and reasoning, estimated cost, latency, errors) plus the `openai.tokens` metric per call type. Do not use `logfire.instrument_openai()`: it always records prompts and responses and cannot be told not to.
 - FastAPI request arguments are not recorded (only validation error locations); SQL is recorded without parameter values; Redis without values; HTTP without bodies; Next.js URLs without query strings.
 - A tracing integration that fails to start is skipped with a warning; tracing must never stop the app.
 - Tests force `LOGFIRE_TOKEN=""`, so test runs never send traces.

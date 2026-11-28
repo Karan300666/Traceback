@@ -7,23 +7,41 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    gemini_api_key: SecretStr
-    gemini_model: str = "gemini-3.5-flash"
-    # Tried in order when the main model is overloaded (503/429), missing (404) or too slow.
-    gemini_fallback_models: str = "gemini-3.8-flash,gemini-3.5-flash-lite"
-    # Healthy calls take 1-15 s; past this, the model is treated as overloaded and skipped.
-    llm_timeout_seconds: float = 25.0
+    # OpenAI. FAST: planner, citation judge, memory extraction, summaries. ANSWER: the answer.
+    # Pinned dated snapshots, so behaviour does not change under us.
+    openai_api_key: SecretStr
+    openai_model_fast: str = "gpt-5.4-mini-2026-03-17"
+    openai_model_answer: str = "gpt-5.4-2026-03-05"
+    # Both models accept none (default), low, medium, high, xhigh.
+    openai_reasoning_effort_fast: str = "none"
+    openai_reasoning_effort_answer: str = "low"
+    # Per request; the SDK retries once on 429, 5xx, timeouts and connection errors.
+    llm_timeout_seconds: float = 45.0
+    llm_max_retries: int = 1
     # Upper bound for one whole question, so a stuck run never blocks the user's queue.
     turn_timeout_seconds: float = 150.0
-    embedding_model: str = "gemini-embedding-001"
     notion_client_id: str | None = None
     notion_client_secret: SecretStr | None = None
     notion_redirect_uri: str = "http://localhost:3000/connect/notion/callback"
+    # Atlassian OAuth 2.0 (3LO) app for Jira Cloud (developer.atlassian.com/console/myapps).
+    jira_client_id: str | None = None
+    jira_client_secret: SecretStr | None = None
+    jira_redirect_uri: str = "http://localhost:3000/connect/jira/callback"
     database_url: SecretStr
-    memory_min_similarity: float = 0.60
-    memory_duplicate_similarity: float = 0.95
-    memory_candidate_similarity: float = 0.5
-    evidence_min_similarity: float = 0.80
+    # Similarity thresholds depend on the embedding model; re-tune them with
+    # scripts/similarity_check.py after changing it. Tuned for text-embedding-3-small
+    # (2026-11-28): related question->memory 0.17-0.38 vs unrelated <=0.07; fact paraphrases
+    # 0.93-0.94 vs different facts on one topic 0.66-0.74; same-topic facts 0.66-0.74 vs
+    # other topics 0.24.
+    memory_min_similarity: float = 0.15
+    memory_duplicate_similarity: float = 0.90
+    memory_candidate_similarity: float = 0.45
+    # Evidence is kept when it scores at least evidence_min_similarity and within
+    # evidence_relative_margin of the best match. Real emails score lower than short samples
+    # (long, mixed bodies): 0.26-0.38 for relevant mail vs <=0.15 for unrelated, so the floor
+    # only drops clear junk and the relative margin does the real filtering.
+    evidence_min_similarity: float = 0.25
+    evidence_relative_margin: float = 0.15
     auth_secret: SecretStr
     internal_api_key: SecretStr
     resend_api_key: SecretStr | None = None
@@ -52,8 +70,6 @@ class Settings(BaseSettings):
     # Pydantic Logfire. Without a token, tracing still runs locally but nothing is sent.
     logfire_token: SecretStr | None = None
     environment: str = "development"
-    # Off by default: prompts contain users' emails and pages. Turn on only to debug, locally.
-    logfire_capture_llm_content: bool = False
 
 
 

@@ -10,13 +10,14 @@ SYSTEM_PROMPT = (
 ).read_text(encoding="utf-8")
 
 
-async def generate_answer(state: AgentState) -> dict[str, Any]:
+def build_answer_prompt(state: AgentState) -> str:
+    """The variable part of the answer request (the static rules are SYSTEM_PROMPT)."""
     recent = "\n".join(
         f"{m['role']}: {m['content']}" for m in state.get("recent_messages", [])
     )
     errors = "\n".join(state.get("errors", []))
     memories = "\n".join(state.get("memories", []))
-    prompt = (
+    return (
         f"Retrieval route: {state['plan'].route.value}\n\n"
         f"<conversation_summary>\n{state.get('summary') or '(none)'}\n</conversation_summary>\n\n"
         f"<recent_messages>\n{recent or '(none)'}\n</recent_messages>\n\n"
@@ -25,7 +26,10 @@ async def generate_answer(state: AgentState) -> dict[str, Any]:
         f"<source_errors>\n{errors or '(none)'}\n</source_errors>\n\n"
         f"<question>\n{state['question']}\n</question>"
     )
-    answer = await llm.generate(prompt, system=SYSTEM_PROMPT)
+
+
+async def generate_answer(state: AgentState) -> dict[str, Any]:
+    answer = await llm.generate(build_answer_prompt(state), system=SYSTEM_PROMPT, tier="answer")
     return {"answer": answer}
 
 

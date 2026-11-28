@@ -17,13 +17,16 @@ from app.db.session import SessionLocal
 from app.memory.recall import recall_memories
 from app.services.connections import (
     NeedsReconnect,
+    NeedsSiteChoice,
     NotConnected,
     TokenRefreshFailed,
     get_valid_access_token,
-    refresh_after_unauthorized
+    jira_site,
+    refresh_after_unauthorized,
 )
 from app.services.embeddings import embed_document, embed_query
 from app.tools.gmail import search_gmail
+from app.tools.jira import search_jira
 from app.tools.notion import search_notion
 
 log = structlog.get_logger()
@@ -71,6 +74,19 @@ async def fetch_source(payload: dict[str, Any]) -> dict[str, Any]:
                 # Notion rejected the token: refresh once and retry.
                 token = await refresh_after_unauthorized(user_id, Provider.NOTION, token)
                 items = await search_notion(step, token)
+        elif step.source == Source.JIRA:
+            user_id = uuid.UUID(payload["user_id"])
+            site = await jira_site(user_id)
+            token = await get_valid_access_token(user_id, Provider.JIRA)
+            try:
+                items = await search_jira(step, token, site)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 401:
+                    raise
+                # A refresh invalidates the previous access token (rotating tokens): if another
+                # request refreshed first, this reuses its token instead of refreshing again.
+                token = await refresh_after_unauthorized(user_id, Provider.JIRA, token)
+                items = await search_jira(step, token, site)
         else:
             return {"errors": [f"{name} search is not built yet"]}
         return {"evidence": items}
@@ -78,6 +94,8 @@ async def fetch_source(payload: dict[str, Any]) -> dict[str, Any]:
         return {"errors": [f"{name} is not connected"]}
     except NeedsReconnect:
         return {"errors": [f"{name} needs to be reconnected by the user"]}
+    except NeedsSiteChoice:
+        return {"errors": [f"{name} is connected, but the user must choose a site in Settings > Connections"]}
     except TokenRefreshFailed:
         return {"errors": [f"{name} could not be refreshed right now"]}
     except httpx.HTTPStatusError as exc:
@@ -146,12 +164,17 @@ async def rank_results(state: AgentState) -> dict[str, Any]:
         top = _newest_first(merged)[:MAX_EVIDENCE]
     else:
         scored.sort(key=lambda pair: pair[1], reverse=True)
-        threshold = get_settings().evidence_min_similarity
+        settings = get_settings()
+        best = scored[0][1]
+        # Relative to the best match: an absolute bar alone drops the right email when every
+        # score is moderate, which is normal for this embedding model.
+        threshold = max(settings.evidence_min_similarity, best - settings.evidence_relative_margin)
+        top = [item for item, score in scored if score >= threshold][:MAX_EVIDENCE]
         log.info(
             "evidence_ranked",
             scores=[round(score, 3) for _, score in scored],
-            threshold=threshold,
+            threshold=round(threshold, 3),
+            kept=len(top),
         )
-        top = [item for item, score in scored if score >= threshold][:MAX_EVIDENCE]
     return {"ranked": _assign_cite_ids(top)}
    

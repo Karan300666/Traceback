@@ -95,6 +95,15 @@ export async function authedPost<T>(path: string, body: unknown, accessToken: st
   });
 }
 
+/** PUT as the signed-in user. */
+export async function authedPut<T>(path: string, body: unknown, accessToken: string): Promise<ApiResult<T>> {
+  return send<T>(path, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify(body),
+  });
+}
+
 /** DELETE as the signed-in user. */
 export async function authedDelete<T>(path: string, accessToken: string): Promise<ApiResult<T>> {
   return send<T>(path, { method: "DELETE", headers: { Authorization: `Bearer ${accessToken}` } });

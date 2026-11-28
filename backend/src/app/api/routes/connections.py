@@ -1,13 +1,20 @@
 import uuid
 from typing import Annotated
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
 from redis.exceptions import RedisError
 
 from app.api.deps import get_current_user_id
 from app.core import ratelimit
 from app.db.models import Connection, Provider
-from app.schemas.connections import CompleteConnectRequest, ConnectionOut, StartOut
+from app.schemas.connections import (
+    ChooseSiteRequest,
+    CompleteConnectRequest,
+    ConnectionOut,
+    SiteOut,
+    StartOut,
+)
 from app.services import connections
 
 router = APIRouter(prefix="/connections", tags=["connections"])
@@ -21,8 +28,17 @@ def _require_connectable(provider: Provider) -> None:
 
 
 def _out(conn: Connection) -> ConnectionOut:
+    site = (
+        SiteOut(id=conn.site_id, name=conn.site_name or conn.site_url, url=conn.site_url)
+        if conn.site_id and conn.site_url
+        else None
+    )
     return ConnectionOut(
-        provider=conn.provider, status=conn.status, account=conn.account_label, connected_at=conn.created_at
+        provider=conn.provider,
+        status=conn.status,
+        account=conn.account_label,
+        connected_at=conn.created_at,
+        site=site,
     )
 
 
@@ -51,6 +67,41 @@ async def complete_connection(
         raise HTTPException(503, "not_configured") from exc
     except connections.ConnectFlowError as exc:
         raise HTTPException(400, exc.reason) from exc
+    return _out(conn)
+
+
+# ---------- Jira site choice (only the caller's own connection is ever read or changed) ----------
+
+
+def _site_errors(exc: Exception) -> HTTPException:
+    if isinstance(exc, connections.NotConnected):
+        return HTTPException(404, "Connection not found")
+    if isinstance(exc, connections.NeedsReconnect):
+        return HTTPException(409, "needs_reconnect")
+    if isinstance(exc, connections.ConnectFlowError):
+        return HTTPException(400, exc.reason)
+    return HTTPException(503, "unavailable")
+
+
+@router.get("/jira/sites", response_model=list[SiteOut])
+async def list_jira_sites(user_id: CurrentUser) -> list[SiteOut]:
+    await ratelimit.enforce((ratelimit.CONNECT, str(user_id)))
+    try:
+        sites = await connections.list_jira_sites(user_id)
+    except (connections.NotConnected, connections.NeedsReconnect,
+            connections.TokenRefreshFailed, httpx.HTTPError) as exc:
+        raise _site_errors(exc) from exc
+    return [SiteOut(id=s.id, name=s.name, url=s.url) for s in sites]
+
+
+@router.put("/jira/site", response_model=ConnectionOut)
+async def choose_jira_site(body: ChooseSiteRequest, user_id: CurrentUser) -> ConnectionOut:
+    await ratelimit.enforce((ratelimit.CONNECT, str(user_id)))
+    try:
+        conn = await connections.choose_jira_site(user_id, body.site_id)
+    except (connections.NotConnected, connections.NeedsReconnect, connections.ConnectFlowError,
+            connections.TokenRefreshFailed, httpx.HTTPError) as exc:
+        raise _site_errors(exc) from exc
     return _out(conn)
 
 

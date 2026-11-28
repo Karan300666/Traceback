@@ -165,6 +165,8 @@ class Provider(StrEnum):
 class ConnectionStatus(StrEnum):
     ACTIVE = "active"
     NEEDS_RECONNECT = "needs_reconnect"
+    # Jira: connected, but the account has several Jira sites and the user must pick one.
+    NEEDS_SITE = "needs_site"
 
 
 class Connection(Base):
@@ -193,6 +195,10 @@ class Connection(Base):
     refresh_token_enc: Mapped[str | None] = mapped_column(Text)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     scopes: Mapped[str | None] = mapped_column(Text)
+    # The chosen site, for providers with several sites per account (Jira: the cloudId).
+    site_id: Mapped[str | None] = mapped_column(String(64))
+    site_url: Mapped[str | None] = mapped_column(String(512))
+    site_name: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

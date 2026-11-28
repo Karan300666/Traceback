@@ -1,115 +1,207 @@
-import asyncio
-import time
-from typing import TypeVar
+"""Every text-model call goes through here (OpenAI Responses API).
 
-import httpx
+Logfire gets one span per call with metadata only: call type, model, reasoning effort,
+token usage, estimated cost, latency, status and errors. Prompt and response text are never
+recorded: Logfire's OpenAI integration always records them, so it is not used.
+"""
+
+import time
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import Any, Literal, TypeVar
+
 import logfire
-import structlog
-from google import genai
-from google.genai import errors, types
+from openai import AsyncOpenAI
+from openai.types.responses import Response
 from pydantic import BaseModel
 
 from app.core.config import get_settings
 
-log = structlog.get_logger()
-
 T = TypeVar("T", bound=BaseModel)
+Tier = Literal["fast", "answer"]
 
-# A model that just failed is skipped for this long, so every call does not wait out
-# the same timeout again while it is overloaded.
-COOLDOWN_SECONDS = 120.0
-_FALL_BACK_STATUS = {404, 429, 500, 502, 503, 504}
 
-_client = genai.Client(
-    api_key=get_settings().gemini_api_key.get_secret_value(),
-    # Our own time limit and fallback handle failures; no silent SDK retries.
-    http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1)),
+class LLMOutputError(ValueError):
+    """The model refused, returned nothing usable, or stopped early.
+
+    A ValueError on purpose: callers already retry or fall back on ValueError (the planner
+    retries, then uses its fallback plan; the citation judge marks the answer unchecked;
+    queued jobs are retried).
+    """
+
+
+@dataclass(frozen=True)
+class CallType:
+    name: str
+    max_output_tokens: int  # includes reasoning tokens
+
+
+# Reasoning tokens count towards max_output_tokens, so answers get the most room.
+_TEXT_CALLS: dict[Tier, CallType] = {
+    "fast": CallType("summary", 800),
+    "answer": CallType("answer", 6000),
+}
+# Structured calls always use the FAST tier; the schema tells which step is calling.
+_STRUCTURED_CALLS: dict[str, CallType] = {
+    "RetrievalPlan": CallType("planner", 1200),
+    "JudgeResult": CallType("citation_judge", 2000),
+    "ExtractionResult": CallType("memory_extraction", 1200),
+    "ConflictVerdict": CallType("memory_conflict", 300),
+}
+_OTHER_STRUCTURED = CallType("structured", 1500)
+
+# USD per 1M tokens (input, cached input, output), Standard tier, from OpenAI's pricing page
+# (checked 2026-11-28). Only used for the estimated cost shown in traces and scripts.
+PRICES_PER_MILLION: dict[str, tuple[float, float, float]] = {
+    "gpt-5.4-2026-03-05": (2.50, 0.25, 15.00),
+    "gpt-5.4": (2.50, 0.25, 15.00),
+    "gpt-5.4-mini-2026-03-17": (0.75, 0.075, 4.50),
+    "gpt-5.4-mini": (0.75, 0.075, 4.50),
+}
+
+_tokens = logfire.metric_counter(
+    "openai.tokens", unit="{token}", description="OpenAI tokens by call type, model and kind"
 )
-_unhealthy_until: dict[str, float] = {}
 
 
-class LLMUnavailable(Exception):
-    """No configured model answered in time."""
-
-
-def _models() -> list[str]:
+@lru_cache
+def _client() -> AsyncOpenAI:
     settings = get_settings()
-    fallbacks = [m.strip() for m in settings.gemini_fallback_models.split(",") if m.strip()]
-    return list(dict.fromkeys([settings.gemini_model, *fallbacks]))
+    return AsyncOpenAI(
+        api_key=settings.openai_api_key.get_secret_value(),
+        timeout=settings.llm_timeout_seconds,
+        max_retries=settings.llm_max_retries,
+    )
 
 
-def _should_fall_back(exc: BaseException) -> bool:
-    if isinstance(exc, (TimeoutError, httpx.TimeoutException, httpx.TransportError)):
-        return True
-    return isinstance(exc, errors.APIError) and exc.code in _FALL_BACK_STATUS
+@dataclass(frozen=True)
+class Usage:
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+    reasoning_tokens: int
 
 
-async def _generate_content(
-    contents: str, config: types.GenerateContentConfigDict | None
-) -> types.GenerateContentResponse:
-    timeout = get_settings().llm_timeout_seconds
-    models = _models()
-    now = time.monotonic()
-    healthy = [m for m in models if _unhealthy_until.get(m, 0.0) <= now]
-    skipped = [m for m in models if m not in healthy]
-    # If every model is cooling down, still try them all rather than fail at once.
-    for attempt, model in enumerate(healthy or models, start=1):
-        # One span per attempt: a fallback shows as "main: timeout" then "backup: ok".
-        with logfire.span(
-            "gemini {model}",
-            model=model,
-            attempt=attempt,
-            timeout_seconds=timeout,
-            structured=config is not None and "response_schema" in config,
-            skipped_cooling_down=skipped,
-        ) as span:
-            try:
-                response = await asyncio.wait_for(
-                    _client.aio.models.generate_content(model=model, contents=contents, config=config),
-                    timeout=timeout,
-                )
-            except Exception as exc:
-                if not _should_fall_back(exc):
-                    raise  # recorded on the span as an error
-                _unhealthy_until[model] = time.monotonic() + COOLDOWN_SECONDS
-                status = getattr(exc, "code", None)
-                span.set_attributes({"outcome": "fallback", "error": type(exc).__name__, "status": status})
-                span.set_level("warning")
-                log.warning("llm_model_unavailable", model=model, error=type(exc).__name__, status=status)
-                continue
-            span.set_attribute("outcome", "ok")
-            usage = getattr(response, "usage_metadata", None)
-            if usage is not None:
-                span.set_attributes(
-                    {
-                        "input_tokens": usage.prompt_token_count,
-                        "output_tokens": usage.candidates_token_count,
-                        "thinking_tokens": getattr(usage, "thoughts_token_count", None),
-                    }
-                )
-        _unhealthy_until.pop(model, None)
+def usage_of(response: Response) -> Usage:
+    u = response.usage
+    if u is None:
+        return Usage(0, 0, 0, 0)
+    cached = u.input_tokens_details.cached_tokens if u.input_tokens_details else 0
+    reasoning = u.output_tokens_details.reasoning_tokens if u.output_tokens_details else 0
+    return Usage(u.input_tokens, cached or 0, u.output_tokens, reasoning or 0)
+
+
+def estimate_cost(model: str, usage: Usage) -> float | None:
+    prices = PRICES_PER_MILLION.get(model)
+    if prices is None:
+        return None
+    price_in, price_cached, price_out = prices
+    uncached = max(usage.input_tokens - usage.cached_input_tokens, 0)
+    return (uncached * price_in + usage.cached_input_tokens * price_cached + usage.output_tokens * price_out) / 1e6
+
+
+def _refused(response: Response) -> bool:
+    for item in response.output:
+        if item.type == "message":
+            for part in item.content:
+                if part.type == "refusal":
+                    return True
+    return False
+
+
+def _check(response: Response) -> None:
+    """Raise for anything that is not a complete, non-refused answer. Messages carry no text."""
+    if response.status == "incomplete":
+        reason = response.incomplete_details.reason if response.incomplete_details else "unknown"
+        raise LLMOutputError(f"Model response incomplete ({reason})")
+    if response.error is not None:
+        raise LLMOutputError(f"Model response failed ({response.error.code})")
+    if _refused(response):
+        raise LLMOutputError("Model refused the request")
+
+
+async def _call(
+    call: CallType,
+    tier: Tier,
+    prompt: str,
+    system: str | None,
+    schema: type[BaseModel] | None = None,
+    model: str | None = None,
+) -> Response:
+    settings = get_settings()
+    model = model or (settings.openai_model_answer if tier == "answer" else settings.openai_model_fast)
+    effort = settings.openai_reasoning_effort_answer if tier == "answer" else settings.openai_reasoning_effort_fast
+    request: dict[str, Any] = {
+        "model": model,
+        # Static system prompt first (instructions), variable content after (input),
+        # so OpenAI's prompt cache can reuse the shared prefix.
+        "input": prompt,
+        "max_output_tokens": call.max_output_tokens,
+        "reasoning": {"effort": effort},
+        "store": False,
+        "prompt_cache_key": f"traceback-{call.name}",
+        # No temperature: reasoning models may reject it.
+    }
+    if system:
+        request["instructions"] = system
+
+    with logfire.span(
+        "openai {call_type} {model}",
+        call_type=call.name,
+        model=model,
+        tier=tier,
+        reasoning_effort=effort,
+        max_output_tokens=call.max_output_tokens,
+        structured=schema is not None,
+    ) as span:
+        started = time.perf_counter()
+        if schema is not None:
+            response: Response = await _client().responses.parse(text_format=schema, **request)
+        else:
+            response = await _client().responses.create(**request)
+        usage = usage_of(response)
+        attributes: dict[str, Any] = {
+            "response_id": response.id,
+            "status": response.status,
+            "input_tokens": usage.input_tokens,
+            "cached_input_tokens": usage.cached_input_tokens,
+            "output_tokens": usage.output_tokens,
+            "reasoning_tokens": usage.reasoning_tokens,
+            "latency_ms": round((time.perf_counter() - started) * 1000),
+        }
+        cost = estimate_cost(response.model or model, usage)
+        if cost is not None:  # unknown model: leave it out rather than record a non-number
+            attributes["estimated_cost_usd"] = round(cost, 8)
+        span.set_attributes(attributes)
+        labels = {"call_type": call.name, "model": model}
+        _tokens.add(usage.input_tokens - usage.cached_input_tokens, {**labels, "kind": "input"})
+        _tokens.add(usage.cached_input_tokens, {**labels, "kind": "cached_input"})
+        _tokens.add(usage.output_tokens - usage.reasoning_tokens, {**labels, "kind": "output"})
+        _tokens.add(usage.reasoning_tokens, {**labels, "kind": "reasoning"})
+        _check(response)
         return response
-    log.error("llm_unavailable", models=models)
-    raise LLMUnavailable("No Gemini model answered in time")
 
 
-async def generate(prompt: str, system: str | None = None) -> str:
-    config: types.GenerateContentConfigDict | None = {"system_instruction": system} if system else None
-    response = await _generate_content(prompt, config)
-    return response.text or ""
+async def generate(prompt: str, system: str | None = None, *, tier: Tier = "fast") -> str:
+    response = await _call(_TEXT_CALLS[tier], tier, prompt, system)
+    text = response.output_text.strip()
+    if not text:
+        raise LLMOutputError("Model returned no text")
+    return text
 
 
 async def generate_structured(prompt: str, schema: type[T], system: str | None = None) -> T:
-    config: types.GenerateContentConfigDict = {
-        "response_mime_type": "application/json",
-        "response_schema": schema,
-        "temperature": 0,
-    }
-    if system:
-        config["system_instruction"] = system
-    response = await _generate_content(prompt, config)
-    parsed = response.parsed
+    call = _STRUCTURED_CALLS.get(schema.__name__, _OTHER_STRUCTURED)
+    response = await _call(call, "fast", prompt, system, schema=schema)
+    parsed = getattr(response, "output_parsed", None)
     if not isinstance(parsed, schema):
-        # ValueError on purpose: the planner retries on ValueError.
-        raise ValueError("Model returned no structured output")  # noqa: TRY004
+        raise LLMOutputError("Model returned no structured output")
     return parsed
+
+
+async def generate_with_usage(
+    prompt: str, system: str | None, *, tier: Tier, model: str
+) -> tuple[str, Usage, str]:
+    """For scripts/compare_answer_models.py: text, usage and the model that answered."""
+    response = await _call(_TEXT_CALLS[tier], tier, prompt, system, model=model)
+    return response.output_text.strip(), usage_of(response), response.model or model

@@ -34,7 +34,19 @@ NOTION_TOKEN_URL = "https://api.notion.com/v1/oauth/token"
 NOTION_REVOKE_URL = "https://api.notion.com/v1/oauth/revoke"
 NOTION_VERSION = "2026-03-11"
 
-CONNECTABLE = (Provider.GMAIL, Provider.NOTION)
+# Atlassian OAuth 2.0 (3LO), per developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/
+ATLASSIAN_AUTH_URL = "https://auth.atlassian.com/authorize"
+ATLASSIAN_TOKEN_URL = "https://auth.atlassian.com/oauth/token"  # JSON body; rotating refresh tokens
+ATLASSIAN_RESOURCES_URL = "https://api.atlassian.com/oauth/token/accessible-resources"
+JIRA_SCOPES = "read:jira-work read:jira-user offline_access"
+JIRA_SITE_SCOPE = "read:jira-work"  # accessible-resources ids are not unique across products
+# Atlassian documents no token revocation endpoint for 3LO apps; users remove access here.
+ATLASSIAN_APPS_URL = "https://id.atlassian.com/manage-profile/apps"
+
+CONNECTABLE = (Provider.GMAIL, Provider.NOTION, Provider.JIRA)
+# Statuses whose tokens may be used. NEEDS_SITE: Jira is connected but no site is chosen yet;
+# its token is still needed to list the sites.
+_TOKEN_USABLE = (ConnectionStatus.ACTIVE, ConnectionStatus.NEEDS_SITE)
 
 REFRESH_MARGIN = timedelta(minutes=2)
 LOCK_TTL_SECONDS = 30
@@ -62,6 +74,10 @@ class ProviderNotConfigured(Exception):
     pass
 
 
+class NeedsSiteChoice(Exception):
+    """Jira is connected, but the user has several Jira sites and has not picked one."""
+
+
 class ConnectFlowError(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -79,6 +95,13 @@ class TokenGrant:
     expires_at: datetime | None
     account_label: str | None = None
     scopes: str | None = None
+
+
+@dataclass(frozen=True)
+class JiraSite:
+    id: str  # cloudId
+    url: str
+    name: str
 
 
 def _expiry(expires_in: object) -> datetime | None:
@@ -106,6 +129,13 @@ def _notion_credentials() -> tuple[str, str]:
     if not s.notion_client_id or s.notion_client_secret is None:
         raise ProviderNotConfigured
     return s.notion_client_id, s.notion_client_secret.get_secret_value()
+
+
+def _jira_credentials() -> tuple[str, str]:
+    s = get_settings()
+    if not s.jira_client_id or s.jira_client_secret is None:
+        raise ProviderNotConfigured
+    return s.jira_client_id, s.jira_client_secret.get_secret_value()
 
 
 # ---------- starting a connection ----------
@@ -136,6 +166,23 @@ async def start_connect(user_id: uuid.UUID, provider: Provider) -> str:
             }
         )
         return f"{NOTION_AUTH_URL}?{query}"
+
+    if provider == Provider.JIRA:
+        client_id, _ = _jira_credentials()
+        state = secrets.token_urlsafe(32)
+        await save_state(state, user_id, provider, None)  # no PKCE in Atlassian 3LO
+        query = urlencode(
+            {
+                "audience": "api.atlassian.com",
+                "client_id": client_id,
+                "scope": JIRA_SCOPES,
+                "redirect_uri": settings.jira_redirect_uri,
+                "state": state,
+                "response_type": "code",
+                "prompt": "consent",
+            }
+        )
+        return f"{ATLASSIAN_AUTH_URL}?{query}"
 
     raise ConnectFlowError("unsupported_provider")
 
@@ -213,7 +260,64 @@ async def _exchange_notion(code: str) -> TokenGrant:
     )
 
 
-async def _store(user_id: uuid.UUID, provider: Provider, grant: TokenGrant) -> Connection:
+async def _exchange_jira(code: str) -> TokenGrant:
+    client_id, secret = _jira_credentials()
+    try:
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            response = await client.post(
+                ATLASSIAN_TOKEN_URL,
+                json={
+                    "grant_type": "authorization_code",
+                    "client_id": client_id,
+                    "client_secret": secret,
+                    "code": code,
+                    "redirect_uri": get_settings().jira_redirect_uri,
+                },
+            )
+    except httpx.HTTPError as exc:
+        raise ConnectFlowError("token_exchange_failed") from exc
+    if response.status_code != 200:
+        log.warning("jira_token_exchange_failed", status=response.status_code)
+        raise ConnectFlowError("token_exchange_failed")
+
+    data: dict[str, Any] = response.json()
+    granted = str(data.get("scope", "")).split()
+    if JIRA_SITE_SCOPE not in granted:
+        raise ConnectFlowError("missing_scope")
+    if not data.get("refresh_token"):
+        raise ConnectFlowError("no_refresh_token")  # offline_access was not granted
+    return TokenGrant(
+        access_token=str(data["access_token"]),
+        refresh_token=str(data["refresh_token"]),
+        expires_at=_expiry(data.get("expires_in")),
+        scopes=" ".join(granted),
+    )
+
+
+async def fetch_jira_sites(access_token: str) -> list[JiraSite]:
+    """The Jira sites this token can read. Raises httpx.HTTPStatusError (e.g. 401)."""
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+        response = await client.get(
+            ATLASSIAN_RESOURCES_URL,
+            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+        )
+        response.raise_for_status()
+    sites = []
+    for item in response.json():
+        if JIRA_SITE_SCOPE in (item.get("scopes") or []) and item.get("id") and item.get("url"):
+            url = str(item["url"]).rstrip("/")
+            sites.append(JiraSite(id=str(item["id"]), url=url, name=str(item.get("name") or url)))
+    return sites
+
+
+async def _store(
+    user_id: uuid.UUID,
+    provider: Provider,
+    grant: TokenGrant,
+    *,
+    status: ConnectionStatus = ConnectionStatus.ACTIVE,
+    site: JiraSite | None = None,
+) -> Connection:
     async with SessionLocal() as session:
         row = (
             await session.execute(
@@ -223,8 +327,11 @@ async def _store(user_id: uuid.UUID, provider: Provider, grant: TokenGrant) -> C
         if row is None:
             row = Connection(user_id=user_id, provider=provider)
             session.add(row)
-        row.status = ConnectionStatus.ACTIVE
-        row.account_label = grant.account_label
+        row.status = status
+        row.account_label = site.name if site else grant.account_label
+        row.site_id = site.id if site else None
+        row.site_url = site.url if site else None
+        row.site_name = site.name if site else None
         row.access_token_enc = encrypt(grant.access_token)
         row.refresh_token_enc = encrypt(grant.refresh_token) if grant.refresh_token else None
         row.expires_at = grant.expires_at
@@ -247,11 +354,30 @@ async def complete_connect(user_id: uuid.UUID, provider: Provider, code: str, st
         grant = await _exchange_gmail(code, saved.code_verifier)
     elif provider == Provider.NOTION:
         grant = await _exchange_notion(code)
+    elif provider == Provider.JIRA:
+        return await _complete_jira(user_id, code)
     else:
         raise ConnectFlowError("unsupported_provider")
 
     connection = await _store(user_id, provider, grant)
     log.info("source_connected", provider=provider.value)
+    return connection
+
+
+async def _complete_jira(user_id: uuid.UUID, code: str) -> Connection:
+    grant = await _exchange_jira(code)
+    try:
+        sites = await fetch_jira_sites(grant.access_token)
+    except httpx.HTTPError as exc:
+        raise ConnectFlowError("profile_failed") from exc
+    if not sites:
+        raise ConnectFlowError("no_jira_site")
+    if len(sites) == 1:
+        connection = await _store(user_id, Provider.JIRA, grant, site=sites[0])
+    else:
+        # Keep the tokens; the user picks the site on the Connections page.
+        connection = await _store(user_id, Provider.JIRA, grant, status=ConnectionStatus.NEEDS_SITE)
+    log.info("source_connected", provider="jira", sites=len(sites), status=connection.status.value)
     return connection
 
 
@@ -280,12 +406,25 @@ async def _refresh_grant(provider: Provider, refresh_token: str) -> TokenGrant:
                     headers={"Notion-Version": NOTION_VERSION},
                     json={"grant_type": "refresh_token", "refresh_token": refresh_token},
                 )
+            elif provider == Provider.JIRA:
+                client_id, secret = _jira_credentials()
+                response = await client.post(
+                    ATLASSIAN_TOKEN_URL,
+                    json={
+                        "grant_type": "refresh_token",
+                        "client_id": client_id,
+                        "client_secret": secret,
+                        "refresh_token": refresh_token,
+                    },
+                )
             else:
                 raise TokenRefreshFailed
     except httpx.HTTPError as exc:
         raise TokenRefreshFailed from exc
 
-    if response.status_code in (400, 401):
+    # Atlassian answers an invalid or expired refresh token with 403 invalid_grant.
+    rejected = (400, 401, 403) if provider == Provider.JIRA else (400, 401)
+    if response.status_code in rejected:
         raise _RefreshRejected
     if response.status_code != 200:
         log.warning("token_refresh_rejected", provider=provider.value, status=response.status_code)
@@ -338,7 +477,7 @@ async def _refresh(connection_id: uuid.UUID, failed_token: str | None) -> str:
     conn = await _load_by_id(connection_id)
     if conn is None:
         raise NotConnected
-    if conn.status != ConnectionStatus.ACTIVE:
+    if conn.status not in _TOKEN_USABLE:
         raise NeedsReconnect
     if not _needs_refresh(conn, failed_token):
         return decrypt(conn.access_token_enc)
@@ -393,7 +532,7 @@ async def _refresh_locked(connection_id: uuid.UUID, failed_token: str | None) ->
         conn = await _load_by_id(connection_id)
         if conn is None:
             raise NotConnected
-        if conn.status != ConnectionStatus.ACTIVE:
+        if conn.status not in _TOKEN_USABLE:
             raise NeedsReconnect
         if not _needs_refresh(conn, failed_token):
             return decrypt(conn.access_token_enc)
@@ -405,7 +544,7 @@ async def get_valid_access_token(user_id: uuid.UUID, provider: Provider) -> str:
     conn = await _load(user_id, provider)
     if conn is None:
         raise NotConnected
-    if conn.status != ConnectionStatus.ACTIVE:
+    if conn.status not in _TOKEN_USABLE:
         raise NeedsReconnect
     if not _is_expiring(conn):
         return decrypt(conn.access_token_enc)
@@ -418,6 +557,56 @@ async def refresh_after_unauthorized(user_id: uuid.UUID, provider: Provider, fai
     if conn is None:
         raise NotConnected
     return await _refresh_locked(conn.id, failed_token)
+
+
+# ---------- Jira sites ----------
+
+
+async def list_jira_sites(user_id: uuid.UUID) -> list[JiraSite]:
+    """The current user's Jira sites, fetched live (nothing is stored)."""
+    token = await get_valid_access_token(user_id, Provider.JIRA)
+    try:
+        return await fetch_jira_sites(token)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 401:
+            raise
+        token = await refresh_after_unauthorized(user_id, Provider.JIRA, token)
+        return await fetch_jira_sites(token)
+
+
+async def choose_jira_site(user_id: uuid.UUID, site_id: str) -> Connection:
+    """Store the user's choice, but only a site their own token can currently read."""
+    sites = await list_jira_sites(user_id)
+    site = next((s for s in sites if s.id == site_id), None)
+    if site is None:
+        raise ConnectFlowError("unknown_site")
+    async with SessionLocal() as session:
+        row = (
+            await session.execute(
+                select(Connection).where(Connection.user_id == user_id, Connection.provider == Provider.JIRA)
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise NotConnected
+        row.site_id, row.site_url, row.site_name = site.id, site.url, site.name
+        row.account_label = site.name
+        row.status = ConnectionStatus.ACTIVE
+        await session.commit()
+        await session.refresh(row)
+    log.info("jira_site_chosen")
+    return row
+
+
+async def jira_site(user_id: uuid.UUID) -> JiraSite:
+    """The site to search. Raises NotConnected, NeedsReconnect or NeedsSiteChoice."""
+    conn = await _load(user_id, Provider.JIRA)
+    if conn is None:
+        raise NotConnected
+    if conn.status == ConnectionStatus.NEEDS_RECONNECT:
+        raise NeedsReconnect
+    if conn.status == ConnectionStatus.NEEDS_SITE or not (conn.site_id and conn.site_url):
+        raise NeedsSiteChoice
+    return JiraSite(id=conn.site_id, url=conn.site_url, name=conn.site_name or conn.site_url)
 
 
 # ---------- listing and disconnecting ----------
@@ -455,6 +644,8 @@ async def _revoke_at_provider(conn: Connection) -> None:
                     json={"token": token},
                 )
             else:
+                # Jira: Atlassian documents no revocation endpoint for 3LO apps. We delete our
+                # tokens; the user removes the app's access at ATLASSIAN_APPS_URL.
                 return
         if response.status_code != 200:
             log.warning("provider_revoke_rejected", provider=conn.provider.value, status=response.status_code)

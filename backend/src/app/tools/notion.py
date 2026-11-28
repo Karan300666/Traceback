@@ -106,7 +106,7 @@ async def search_notion(step: SearchStep, token: str) -> list[Evidence]:
     queries = build_queries(step)
     if not queries:
         return []
-    log.info("notion_search", queries=queries)
+    log.info("notion_search", queries=len(queries))  # count only: the terms come from the question
 
     headers = {"Authorization": f"Bearer {token}", "Notion-Version": NOTION_VERSION}
     async with httpx.AsyncClient(headers=headers, timeout=TIMEOUT) as client:

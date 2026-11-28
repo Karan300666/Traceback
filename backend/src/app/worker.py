@@ -2,8 +2,10 @@ import asyncio
 import sys
 import time
 
+import psycopg
 import structlog
 from procrastinate.exceptions import ConnectorException
+from psycopg_pool import PoolTimeout
 
 from app.core.observability import setup_observability
 from app.db.session import engine
@@ -14,6 +16,13 @@ log = structlog.get_logger()
 RESTART_DELAY_SECONDS = 5.0
 MAX_RESTART_DELAY_SECONDS = 60.0
 HEALTHY_RUN_SECONDS = 300.0  # a run this long resets the restart delay
+
+# The database being unreachable shows up as any of these, depending on whether it happens
+# while running jobs (ConnectorException) or while reopening the pool (PoolTimeout and
+# psycopg.OperationalError are raised directly by queue.open_async()).
+DATABASE_ERRORS = (ConnectorException, PoolTimeout, psycopg.OperationalError)
+
+_sleep = asyncio.sleep  # replaced in tests
 
 
 async def run_once() -> None:
@@ -36,11 +45,11 @@ async def main() -> None:
             try:
                 await run_once()
                 return  # stopped on purpose
-            except ConnectorException:
+            except DATABASE_ERRORS:
                 if time.monotonic() - started >= HEALTHY_RUN_SECONDS:
                     delay = RESTART_DELAY_SECONDS
                 log.exception("worker_database_error", restart_in_seconds=delay)
-            await asyncio.sleep(delay)
+            await _sleep(delay)
             delay = min(delay * 2, MAX_RESTART_DELAY_SECONDS)
             log.info("worker_restarting")
     finally:

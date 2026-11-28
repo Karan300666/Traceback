@@ -19,7 +19,8 @@ return v
 class OAuthState(BaseModel):
     user_id: uuid.UUID
     provider: Provider
-    code_verifier: str
+    # PKCE verifier for providers that use PKCE (Google). Notion's OAuth has none.
+    code_verifier: str | None
 
 
 def _key(state: str) -> str:
@@ -27,7 +28,7 @@ def _key(state: str) -> str:
 
 
 async def save_state(
-    state: str, user_id: uuid.UUID, provider: Provider, code_verifier: str
+    state: str, user_id: uuid.UUID, provider: Provider, code_verifier: str | None
 ) -> None:
     payload = OAuthState(
         user_id=user_id, provider=provider, code_verifier=code_verifier

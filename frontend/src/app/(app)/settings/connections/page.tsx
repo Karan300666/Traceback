@@ -3,10 +3,13 @@ import type { Metadata } from "next";
 import { FormAlert } from "@/components/auth/form-alert";
 import { SourceGlyph } from "@/components/home/story-panels";
 import { DisconnectButton } from "@/components/settings/disconnect-button";
+import { JiraSitePicker } from "@/components/settings/jira-site-picker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { CONNECT_ERRORS, CONNECTABLE_PROVIDERS, PROVIDER_INFO } from "@/lib/connections";
+import type { JiraSite } from "@/lib/actions/connections";
+import { ATLASSIAN_APPS_URL, CONNECT_ERRORS, CONNECTABLE_PROVIDERS, PROVIDER_INFO } from "@/lib/connections";
+import { safeHttpUrl } from "@/lib/safe-url";
 import { authedGet } from "@/lib/server/api";
 import { getSession } from "@/lib/server/session";
 
@@ -14,10 +17,21 @@ export const metadata: Metadata = { title: "Connections" };
 
 interface ConnectionRow {
   provider: string;
-  status: "active" | "needs_reconnect";
+  status: "active" | "needs_reconnect" | "needs_site";
   account: string | null;
   connected_at: string;
+  site: JiraSite | null;
 }
+
+const JIRA_DISCONNECT_NOTE = (
+  <>
+    Atlassian does not let apps revoke their own access, so also remove Traceback from{" "}
+    <a href={ATLASSIAN_APPS_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">
+      your Atlassian connected apps
+    </a>
+    .
+  </>
+);
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
@@ -31,6 +45,11 @@ export default async function ConnectionsPage({ searchParams }: { searchParams: 
   const result = session ? await authedGet<ConnectionRow[]>("/connections", session.accessToken) : null;
   const rows = result?.ok ? result.data : [];
   const byProvider = new Map(rows.map((row) => [row.provider, row]));
+
+  // Several Jira sites: list them here (server side, live from Atlassian) for the picker.
+  const needsSite = session && byProvider.get("jira")?.status === "needs_site";
+  const sitesResult = needsSite ? await authedGet<JiraSite[]>("/connections/jira/sites", session.accessToken) : null;
+  const jiraSites = sitesResult?.ok ? sitesResult.data : [];
 
   const providerParam = first(params.provider);
   const providerName =
@@ -60,6 +79,7 @@ export default async function ConnectionsPage({ searchParams }: { searchParams: 
       {CONNECTABLE_PROVIDERS.map((provider) => {
         const info = PROVIDER_INFO[provider];
         const row = byProvider.get(provider);
+        const siteHref = row?.site ? safeHttpUrl(row.site.url) : undefined;
         return (
           <Card key={provider}>
             <CardHeader className="flex flex-row items-start gap-4 space-y-0">
@@ -69,12 +89,44 @@ export default async function ConnectionsPage({ searchParams }: { searchParams: 
                   {info.name}
                   {row?.status === "active" && <Badge variant="secondary">Connected</Badge>}
                   {row?.status === "needs_reconnect" && <Badge variant="destructive">Needs reconnecting</Badge>}
+                  {row?.status === "needs_site" && <Badge variant="outline">Choose a site</Badge>}
                 </CardTitle>
-                <CardDescription>{row?.account ? `Connected as ${row.account}` : info.description}</CardDescription>
+                <CardDescription>
+                  {row?.site ? (
+                    <>
+                      Searching{" "}
+                      {siteHref ? (
+                        <a href={siteHref} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">
+                          {row.site.name}
+                        </a>
+                      ) : (
+                        row.site.name
+                      )}
+                    </>
+                  ) : row?.account ? (
+                    `Connected as ${row.account}`
+                  ) : (
+                    info.description
+                  )}
+                </CardDescription>
               </div>
             </CardHeader>
-            <CardContent className="flex items-center justify-end gap-2">
-              {row && <DisconnectButton provider={provider} name={info.name} />}
+            <CardContent className="flex flex-wrap items-center justify-end gap-2">
+              {row?.status === "needs_site" &&
+                (jiraSites.length > 0 ? (
+                  <JiraSitePicker sites={jiraSites} />
+                ) : (
+                  <p className="w-full text-sm text-muted-foreground">
+                    Your Jira sites could not be loaded right now. Reload the page, or reconnect Jira.
+                  </p>
+                ))}
+              {row && (
+                <DisconnectButton
+                  provider={provider}
+                  name={info.name}
+                  note={provider === "jira" ? JIRA_DISCONNECT_NOTE : undefined}
+                />
+              )}
               {(!row || row.status === "needs_reconnect") && (
                 <Button
                   render={<a href={`/connect/${provider}`} />}
@@ -89,19 +141,6 @@ export default async function ConnectionsPage({ searchParams }: { searchParams: 
           </Card>
         );
       })}
-
-      <Card className="opacity-70">
-        <CardHeader className="flex flex-row items-start gap-4 space-y-0">
-          <SourceGlyph source="jira" className="size-10" />
-          <div className="flex-1 space-y-1">
-            <CardTitle className="flex items-center gap-2">
-              {PROVIDER_INFO.jira.name}
-              <Badge variant="outline">Coming soon</Badge>
-            </CardTitle>
-            <CardDescription>{PROVIDER_INFO.jira.description}</CardDescription>
-          </div>
-        </CardHeader>
-      </Card>
     </div>
   );
 }

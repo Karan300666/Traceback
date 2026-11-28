@@ -14,6 +14,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 # Never send test traces to Logfire, even when backend/.env has a token.
 # Set before any app import: settings and Logfire are configured at import time.
 os.environ["LOGFIRE_TOKEN"] = ""
+# Tests never call OpenAI (model calls are faked); settings still require a key to load.
+os.environ.setdefault("OPENAI_API_KEY", "sk-test-not-used")
 
 import httpx
 import pytest

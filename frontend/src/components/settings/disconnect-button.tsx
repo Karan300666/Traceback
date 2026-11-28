@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState, useTransition, type ReactNode } from "react";
 
 import {
   AlertDialog,
@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { disconnectSource } from "@/lib/actions/connections";
 import { MESSAGES } from "@/lib/messages";
 
-export function DisconnectButton({ provider, name }: { provider: string; name: string }) {
+export function DisconnectButton({ provider, name, note }: { provider: string; name: string; note?: ReactNode }) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
@@ -51,6 +51,7 @@ export function DisconnectButton({ provider, name }: { provider: string; name: s
             <AlertDialogDescription>
               Traceback will stop searching {name} and remove its access. You can connect it again at any time.
             </AlertDialogDescription>
+            {note && <div className="text-sm text-muted-foreground">{note}</div>}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>

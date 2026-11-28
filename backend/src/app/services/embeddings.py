@@ -1,30 +1,48 @@
-from google import genai
-from google.genai import types
+"""Embeddings (OpenAI). Logfire records model, dimensions, tokens and latency, never the text."""
 
-from app.core.config import get_settings
+import time
+
+import logfire
+
 from app.db.models import EMBEDDING_DIMENSIONS
+from app.services.llm import _client
 
-_settings = get_settings()
-_client = genai.Client(api_key=_settings.gemini_api_key.get_secret_value())
+EMBEDDING_MODEL = "text-embedding-3-small"
+# USD per 1M tokens (OpenAI pricing page, checked 2026-11-28).
+EMBEDDING_PRICE_PER_MILLION = 0.02
 
-
-async def _embed(text: str, task_type: str) -> list[float]:
-    response = await _client.aio.models.embed_content(
-        model=_settings.embedding_model,
-        contents=text,
-        config=types.EmbedContentConfig(
-            task_type=task_type,
-            output_dimensionality=EMBEDDING_DIMENSIONS,
-        ),
-    )
-    if not response.embeddings or not response.embeddings[0].values:
-        raise ValueError("Embedding response was empty")
-    return list(response.embeddings[0].values)
+_tokens = logfire.metric_counter("openai.embedding_tokens", unit="{token}", description="OpenAI embedding tokens")
 
 
+async def _embed(text: str, kind: str) -> list[float]:
+    with logfire.span(
+        "openai embedding {model}", model=EMBEDDING_MODEL, kind=kind, dimensions=EMBEDDING_DIMENSIONS
+    ) as span:
+        started = time.perf_counter()
+        response = await _client().embeddings.create(
+            model=EMBEDDING_MODEL,
+            input=text,
+            dimensions=EMBEDDING_DIMENSIONS,  # 1536: the pgvector columns stay the same
+        )
+        tokens = response.usage.prompt_tokens if response.usage else 0
+        span.set_attributes(
+            {
+                "input_tokens": tokens,
+                "estimated_cost_usd": tokens * EMBEDDING_PRICE_PER_MILLION / 1e6,
+                "latency_ms": round((time.perf_counter() - started) * 1000),
+            }
+        )
+        _tokens.add(tokens, {"model": EMBEDDING_MODEL, "kind": kind})
+        if not response.data or len(response.data[0].embedding) != EMBEDDING_DIMENSIONS:
+            raise ValueError("Embedding response was empty or had the wrong size")
+        return list(response.data[0].embedding)
+
+
+# Same signatures as before. OpenAI has no separate query/document modes; `kind` only labels
+# the trace.
 async def embed_document(text: str) -> list[float]:
-    return await _embed(text, "RETRIEVAL_DOCUMENT")
+    return await _embed(text, "document")
 
 
 async def embed_query(text: str) -> list[float]:
-    return await _embed(text, "RETRIEVAL_QUERY")
+    return await _embed(text, "query")
