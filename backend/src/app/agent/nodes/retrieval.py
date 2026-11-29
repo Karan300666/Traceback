@@ -5,7 +5,6 @@ from typing import Any
 
 import httpx
 import structlog
-from google.oauth2.credentials import Credentials
 
 from app.agent.evidence import Evidence
 from app.agent.plan import SearchStep, Source
@@ -64,10 +63,16 @@ async def fetch_source(payload: dict[str, Any]) -> dict[str, Any]:
     name = step.source.value
     try:
         if step.source == Source.GMAIL:
-            access_token = await get_valid_access_token(
-                uuid.UUID(payload["user_id"]), Provider.GMAIL
-            )
-            items = await search_gmail(step, Credentials(token=access_token))
+            user_id = uuid.UUID(payload["user_id"])
+            token = await get_valid_access_token(user_id, Provider.GMAIL)
+            try:
+                items = await search_gmail(step, token)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 401:
+                    raise
+                # Google rejected the token (revoked, or expired early): refresh once and retry.
+                token = await refresh_after_unauthorized(user_id, Provider.GMAIL, token)
+                items = await search_gmail(step, token)
         elif step.source == Source.NOTION:
             user_id = uuid.UUID(payload["user_id"])
             token = await get_valid_access_token(user_id, Provider.NOTION)

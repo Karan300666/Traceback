@@ -5,17 +5,21 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 import structlog
-from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
 
 from app.agent.evidence import Evidence
 from app.agent.plan import SearchStep, Source, TimeRange
 
 log = structlog.get_logger()
 
+GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me"
+TIMEOUT = 15.0
 MAX_RESULTS = 10  # per query
-MAX_FETCHED = 12  # emails read in full per search step; ranking then keeps the relevant ones
+MAX_FETCHED = 8  # emails read in full per search step; ranking then keeps the relevant ones
+# Emails read at the same time. Gmail allows 250 quota units per user per second; a read
+# costs 5, so this stays far below it even with several searches at once.
+FETCH_CONCURRENCY = 4
 # The search loosens step by step until it has found at least this many emails.
 MIN_PRECISE_RESULTS = 3
 MAX_BODY_CHARS = 1500
@@ -146,49 +150,69 @@ def body_text(payload: dict[str, Any]) -> str:
     return text[:MAX_BODY_CHARS]
 
 
-def _search_sync(creds: Credentials, plan: list[QueryGroup]) -> list[Evidence]:
-    service = build("gmail", "v1", credentials=creds, cache_discovery=False)
-    ids: list[str] = []
-    groups_used = queries_used = 0
-    for group in plan:
-        groups_used += 1
-        for q, limit in group:
-            queries_used += 1
-            listing = service.users().messages().list(userId="me", q=q, maxResults=limit).execute()
-            for item in listing.get("messages", []):
-                if item["id"] not in ids:
-                    ids.append(item["id"])
-        if len(ids) >= MIN_PRECISE_RESULTS:
-            break
-    ids = ids[:MAX_FETCHED]
-
-    results: list[Evidence] = []
-    for message_id in ids:
-        msg = service.users().messages().get(userId="me", id=message_id, format="full").execute()
-        payload = msg.get("payload", {})
-        headers = {h["name"].lower(): h["value"] for h in payload.get("headers", [])}
-        sent = msg.get("internalDate")
-        results.append(
-            Evidence(
-                ref=f"gmail:{msg['id']}",
-                source=Source.GMAIL,
-                title=headers.get("subject") or "(no subject)",
-                snippet=body_text(payload) or html.unescape(msg.get("snippet", "")),
-                url=f"https://mail.google.com/mail/u/0/#all/{msg['id']}",
-                author=headers.get("from"),
-                timestamp=datetime.fromtimestamp(int(sent) / 1000, tz=UTC) if sent else None,
-            )
-        )
-    # Counts only: the search terms come from the user's question.
-    log.info(
-        "gmail_search", groups_used=groups_used, groups_available=len(plan), queries_used=queries_used,
-        results=len(results),
+def _to_evidence(msg: dict[str, Any]) -> Evidence:
+    payload = msg.get("payload", {})
+    headers = {h["name"].lower(): h["value"] for h in payload.get("headers", [])}
+    sent = msg.get("internalDate")
+    return Evidence(
+        ref=f"gmail:{msg['id']}",
+        source=Source.GMAIL,
+        title=headers.get("subject") or "(no subject)",
+        snippet=body_text(payload) or html.unescape(msg.get("snippet", "")),
+        url=f"https://mail.google.com/mail/u/0/#all/{msg['id']}",
+        author=headers.get("from"),
+        timestamp=datetime.fromtimestamp(int(sent) / 1000, tz=UTC) if sent else None,
     )
-    return results
 
 
-async def search_gmail(step: SearchStep, creds: Credentials) -> list[Evidence]:
+async def _list(client: httpx.AsyncClient, q: str, limit: int) -> list[str]:
+    response = await client.get(f"{GMAIL_API}/messages", params={"q": q, "maxResults": limit})
+    response.raise_for_status()
+    return [item["id"] for item in response.json().get("messages", [])]
+
+
+async def _get(client: httpx.AsyncClient, sem: asyncio.Semaphore, message_id: str) -> dict[str, Any] | None:
+    async with sem:
+        response = await client.get(f"{GMAIL_API}/messages/{message_id}", params={"format": "full"})
+    if response.status_code == 404:
+        return None  # deleted between the search and the read
+    response.raise_for_status()
+    message: dict[str, Any] = response.json()
+    return message
+
+
+async def search_gmail(
+    step: SearchStep, token: str, transport: httpx.AsyncBaseTransport | None = None
+) -> list[Evidence]:
+    """Search, loosening group by group until enough emails are found, then read them.
+
+    Queries within a group run concurrently (their results are merged in plan order, as
+    before); the emails are read concurrently, at most FETCH_CONCURRENCY at a time. A 401
+    raises httpx.HTTPStatusError so the caller can refresh the token and retry.
+    """
     plan = build_query_plan(step)
     if not plan:
         return []
-    return await asyncio.to_thread(_search_sync, creds, plan)
+    headers = {"Authorization": f"Bearer {token}"}
+    async with httpx.AsyncClient(headers=headers, timeout=TIMEOUT, transport=transport) as client:
+        ids: list[str] = []
+        groups_used = queries_used = 0
+        for group in plan:
+            groups_used += 1
+            queries_used += len(group)
+            listings = await asyncio.gather(*(_list(client, q, limit) for q, limit in group))
+            for found in listings:
+                ids.extend(i for i in found if i not in ids)
+            if len(ids) >= MIN_PRECISE_RESULTS:
+                break
+        ids = ids[:MAX_FETCHED]
+        sem = asyncio.Semaphore(FETCH_CONCURRENCY)
+        messages = await asyncio.gather(*(_get(client, sem, i) for i in ids))
+
+    results = [_to_evidence(m) for m in messages if m is not None]
+    # Counts only: the search terms come from the user's question.
+    log.info(
+        "gmail_search", groups_used=groups_used, groups_available=len(plan), queries_used=queries_used,
+        results=len(results), missing=len(ids) - len(results),
+    )
+    return results

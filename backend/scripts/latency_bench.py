@@ -149,7 +149,9 @@ class SpanTimes(SpanProcessor):
         name = span.name
         if (span.attributes or {}).get("logfire.span_type") == "pending_span":
             return
-        if name in NODE_SPANS:
+        if name == "fetch_source":
+            key = f"fetch_source {(span.attributes or {}).get('source')}"  # one per source
+        elif name in NODE_SPANS:
             key = name
         elif name.startswith("openai "):
             call_type = (span.attributes or {}).get("call_type") or (span.attributes or {}).get("kind")

@@ -1,9 +1,11 @@
 """Email answers depend on three steps: the Gmail search, the email text, and the ranking cut."""
 
+import asyncio
 import base64
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 import pytest
 
 from app.agent.evidence import Evidence
@@ -59,49 +61,116 @@ def test_single_keyword_and_empty_keywords() -> None:
 
 
 class FakeGmail:
-    """messages().list/get, with canned ids per query; records the queries run."""
+    """The Gmail REST API (messages list and get) on an httpx mock transport, with canned ids
+    per query. Records the queries run, the reads, and the most reads in flight at once."""
 
-    def __init__(self, results: dict[str, list[str]]) -> None:
+    def __init__(self, results: dict[str, list[str]], *, missing: set[str] | None = None,
+                 status: int = 200) -> None:
         self.results = results
+        self.missing = missing or set()
+        self.status = status
         self.queries: list[str] = []
+        self.reads: list[str] = []
+        self.in_flight = self.max_in_flight = 0
+        self.tokens: set[str] = set()
+        self.transport = httpx.MockTransport(self.handle)
 
-    def users(self) -> "FakeGmail":
-        return self
+    async def handle(self, request: httpx.Request) -> httpx.Response:
+        self.tokens.add(request.headers["Authorization"])
+        if self.status != 200:
+            return httpx.Response(self.status, json={"error": {"code": self.status}})
+        path = request.url.path
+        if path.endswith("/messages"):
+            q = request.url.params["q"]
+            self.queries.append(q)
+            ids = self.results.get(q, [])[: int(request.url.params["maxResults"])]
+            return httpx.Response(200, json={"messages": [{"id": i} for i in ids]})
+        message_id = path.rsplit("/", 1)[1]
+        assert request.url.params["format"] == "full"
+        self.reads.append(message_id)
+        self.in_flight += 1
+        self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        await asyncio.sleep(0.01)
+        self.in_flight -= 1
+        if message_id in self.missing:
+            return httpx.Response(404, json={"error": {"code": 404}})
+        return httpx.Response(200, json={
+            "id": message_id, "internalDate": "1764000000000", "snippet": "s",
+            "payload": {"mimeType": "text/plain", "headers": [{"name": "Subject", "value": message_id}],
+                        "body": {"data": _b64("body of " + message_id)}},
+        })
 
-    def messages(self) -> "FakeGmail":
-        return self
 
-    def list(self, userId: str, q: str, maxResults: int) -> Any:
-        self.queries.append(q)
-        ids = self.results.get(q, [])[:maxResults]
-        return type("Req", (), {"execute": lambda _self: {"messages": [{"id": i} for i in ids]}})()
-
-    def get(self, userId: str, id: str, format: str) -> Any:
-        message = {"id": id, "internalDate": "1764000000000", "snippet": "s",
-                   "payload": {"mimeType": "text/plain", "headers": [{"name": "Subject", "value": id}],
-                               "body": {"data": _b64("body of " + id)}}}
-        return type("Req", (), {"execute": lambda _self: message})()
-
-
-def test_search_loosens_until_enough_emails_then_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_search_loosens_until_enough_emails_then_stops() -> None:
     fake = FakeGmail({"zoom class": ["a", "b", "c", "d"], "graph class": ["b", "e"]})
-    monkeypatch.setattr(gmail, "build", lambda *args, **kwargs: fake)
     step = _step(["graph", "zoom", "class"], time_range=TimeRange.LAST_24_HOURS)
 
-    found = gmail._search_sync(object(), build_query_plan(step))  # type: ignore[arg-type]
+    found = await gmail.search_gmail(step, "tok", transport=fake.transport)
 
+    # Same order as before: groups in plan order, queries within a group in plan order.
     assert [e.title for e in found] == ["a", "b", "c", "d", "e"]
     # The "one word left out" group without the time filter was enough: "any word" never ran.
     assert not any(q.startswith("{") for q in fake.queries)
-    assert fake.queries[-3:] == ["zoom class", "graph class", "graph zoom"]
+    assert sorted(fake.queries[-3:]) == sorted(["zoom class", "graph class", "graph zoom"])
+    assert fake.tokens == {"Bearer tok"}
 
 
-def test_search_stops_at_the_first_step_when_it_is_enough(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_search_stops_at_the_first_step_when_it_is_enough() -> None:
     fake = FakeGmail({"invoice acme": ["x", "y", "z"]})
-    monkeypatch.setattr(gmail, "build", lambda *args, **kwargs: fake)
-    found = gmail._search_sync(object(), build_query_plan(_step(["invoice", "acme"])))  # type: ignore[arg-type]
+    found = await gmail.search_gmail(_step(["invoice", "acme"]), "tok", transport=fake.transport)
     assert len(found) == 3
     assert fake.queries == ["invoice acme"]
+
+
+async def test_at_most_eight_emails_are_read_a_few_at_a_time() -> None:
+    ids = [f"m{i}" for i in range(10)]
+    fake = FakeGmail({"invoice": ids})
+    found = await gmail.search_gmail(_step(["invoice"]), "tok", transport=fake.transport)
+
+    assert [e.title for e in found] == ids[: gmail.MAX_FETCHED]
+    assert gmail.MAX_FETCHED == 8
+    assert sorted(fake.reads) == sorted(ids[:8])
+    assert 1 < fake.max_in_flight <= gmail.FETCH_CONCURRENCY  # concurrent, but bounded
+
+
+async def test_an_email_deleted_after_the_search_is_skipped() -> None:
+    fake = FakeGmail({"invoice": ["a", "gone", "b"]}, missing={"gone"})
+    found = await gmail.search_gmail(_step(["invoice"]), "tok", transport=fake.transport)
+    assert [e.title for e in found] == ["a", "b"]
+
+
+async def test_rejected_token_raises_for_the_caller_to_refresh() -> None:
+    fake = FakeGmail({"invoice": ["a"]}, status=401)
+    with pytest.raises(httpx.HTTPStatusError) as raised:
+        await gmail.search_gmail(_step(["invoice"]), "tok", transport=fake.transport)
+    assert raised.value.response.status_code == 401
+
+
+async def test_fetch_source_refreshes_the_gmail_token_once_after_a_401(monkeypatch: pytest.MonkeyPatch) -> None:
+    tokens: list[str] = []
+
+    async def fake_token(user_id: Any, provider: Any) -> str:
+        return "old"
+
+    async def fake_refresh(user_id: Any, provider: Any, failed: str) -> str:
+        assert failed == "old"
+        return "new"
+
+    async def fake_search(step: SearchStep, token: str) -> list[Evidence]:
+        tokens.append(token)
+        if token == "old":
+            request = httpx.Request("GET", "https://gmail.googleapis.com")
+            raise httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
+        return [_evidence("found")]
+
+    monkeypatch.setattr(retrieval, "get_valid_access_token", fake_token)
+    monkeypatch.setattr(retrieval, "refresh_after_unauthorized", fake_refresh)
+    monkeypatch.setattr(retrieval, "search_gmail", fake_search)
+
+    result = await retrieval.fetch_source({"step": _step(["x"]), "user_id": "00000000-0000-0000-0000-000000000001"})
+
+    assert tokens == ["old", "new"]
+    assert [e.ref for e in result["evidence"]] == ["found"]
 
 
 # ---------- email text ----------
