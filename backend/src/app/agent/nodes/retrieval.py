@@ -1,4 +1,3 @@
-import asyncio
 import math
 import uuid
 from datetime import UTC, datetime
@@ -24,7 +23,7 @@ from app.services.connections import (
     jira_site_and_token,
     refresh_after_unauthorized,
 )
-from app.services.embeddings import embed_document, embed_query
+from app.services.embeddings import embed_many
 from app.tools.gmail import search_gmail
 from app.tools.jira import search_jira
 from app.tools.notion import search_notion
@@ -32,7 +31,6 @@ from app.tools.notion import search_notion
 log = structlog.get_logger()
 
 MAX_EVIDENCE = 8
-EMBED_CONCURRENCY = 5
 
 
 async def recall_texts(user_id: str, query: str, query_vector: list[float] | None = None) -> list[str]:
@@ -143,18 +141,18 @@ def _assign_cite_ids(items: list[Evidence]) -> list[Evidence]:
     return ranked
 
 
-async def _score(question: str, items: list[Evidence]) -> list[tuple[Evidence, float]]:
-    sem = asyncio.Semaphore(EMBED_CONCURRENCY)
-
-    async def embed_item(item: Evidence) -> list[float]:
-        async with sem:
-            return await embed_document(f"{item.title}\n{item.snippet}")
-
-    query_vector, *item_vectors = await asyncio.gather(
-        embed_query(question), *(embed_item(item) for item in items)
-    )
+async def _score(
+    question: str, items: list[Evidence], question_vector: list[float] | None = None
+) -> list[tuple[Evidence, float]]:
+    """Similarity of each item to the question, from ONE embeddings request for all items
+    (plus the question, unless the router already embedded it)."""
+    texts = [f"{item.title}\n{item.snippet}" for item in items]
+    if question_vector is None:
+        question_vector, *item_vectors = await embed_many([question, *texts], kind="ranking")
+    else:
+        item_vectors = await embed_many(texts, kind="ranking")
     return [
-        (item, _cosine(query_vector, vector))
+        (item, _cosine(question_vector, vector))
         for item, vector in zip(items, item_vectors, strict=True)
     ]
 
@@ -164,7 +162,7 @@ async def rank_results(state: AgentState) -> dict[str, Any]:
     if not merged:
         return {"ranked": []}
     try:
-        scored = await _score(state["question"], merged)
+        scored = await _score(state["question"], merged, state.get("question_vector"))
     except Exception:
         log.exception("ranking_failed_fallback")
         top = _newest_first(merged)[:MAX_EVIDENCE]

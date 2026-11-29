@@ -152,7 +152,7 @@ def _evidence(ref: str) -> Evidence:
 async def _rank(monkeypatch: pytest.MonkeyPatch, scores: dict[str, float]) -> list[str]:
     items = [_evidence(ref) for ref in scores]
 
-    async def fake_score(question: str, merged: list[Evidence]) -> list[tuple[Evidence, float]]:
+    async def fake_score(question: str, merged: list[Evidence], vector: Any = None) -> list[tuple[Evidence, float]]:
         return [(item, scores[item.ref]) for item in merged]
 
     monkeypatch.setattr(retrieval, "_score", fake_score)
@@ -180,3 +180,36 @@ async def test_real_world_moderate_scores_are_kept(monkeypatch: pytest.MonkeyPat
     # Measured on a real mailbox: relevant emails scored 0.26-0.38 and were all dropped at 0.50.
     scores = {"e1": 0.383, "e2": 0.357, "e3": 0.349, "e4": 0.288, "e5": 0.284, "e6": 0.259}
     assert await _rank(monkeypatch, scores) == ["e1", "e2", "e3", "e4", "e5", "e6"]
+
+
+class FakeEmbeddings:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.calls: list[list[str]] = []
+        monkeypatch.setattr(retrieval, "embed_many", self.embed_many)
+
+    async def embed_many(self, texts: list[str], kind: str = "document") -> list[list[float]]:
+        self.calls.append(list(texts))
+        # The question and an item titled "close" point along x; anything else along y.
+        return [[1.0, 0.0] if t in ("q", "close\n") else [0.0, 1.0] for t in texts]
+
+
+async def test_ranking_embeds_all_items_in_one_call_with_the_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeEmbeddings(monkeypatch)
+    items = [_evidence("close"), _evidence("far"), _evidence("other")]
+
+    scored = await retrieval._score("q", items)
+
+    assert fake.calls == [["q", "close\n", "far\n", "other\n"]]  # one request, question first
+    assert [round(score, 3) for _, score in scored] == [1.0, 0.0, 0.0]
+
+
+async def test_ranking_reuses_the_routers_question_vector(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeEmbeddings(monkeypatch)
+    items = [_evidence("close"), _evidence("far")]
+
+    result: dict[str, Any] = await retrieval.rank_results(  # type: ignore[typeddict-item]
+        {"question": "q", "merged": items, "question_vector": [1.0, 0.0]}
+    )
+
+    assert fake.calls == [["close\n", "far\n"]]  # the question is not embedded again
+    assert [e.ref for e in result["ranked"]] == ["close"]
