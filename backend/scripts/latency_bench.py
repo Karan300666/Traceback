@@ -44,8 +44,11 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import structlog
+from opentelemetry import trace
+from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
 from sqlalchemy import delete, func, select
 
+from app.agent.router import example_index
 from app.core import turn_trace
 from app.core.config import get_settings
 from app.core.observability import setup_observability
@@ -75,6 +78,9 @@ class Result:
     embedding_tokens: int
     llm_calls: int
     cost_usd: float
+    # Per step, from the same spans Logfire gets: total ms per span name (a step that runs
+    # several times, like fetch_source, is summed; "openai answer" etc. are the model calls).
+    spans_ms: dict[str, int]
 
 
 # ---------- ledger: which conversations this script created ----------
@@ -125,6 +131,42 @@ async def cleanup(user_id: uuid.UUID, only_tag: str | None = None) -> int:
 # ---------- running questions ----------
 
 
+NODE_SPANS = frozenset({
+    "load_context", "route_question", "planner", "memory_search", "fetch_source", "merge_evidence",
+    "rank_results", "generate_answer", "check_citations", "return_answer",
+})
+
+
+class SpanTimes(SpanProcessor):
+    """Collects span names and durations only (never attributes) for the question running now.
+    Questions run one at a time, so everything that ends in between belongs to that question."""
+
+
+    def __init__(self) -> None:
+        self.totals: dict[str, int] = {}
+
+    def on_end(self, span: ReadableSpan) -> None:
+        name = span.name
+        if (span.attributes or {}).get("logfire.span_type") == "pending_span":
+            return
+        if name in NODE_SPANS:
+            key = name
+        elif name.startswith("openai "):
+            call_type = (span.attributes or {}).get("call_type") or (span.attributes or {}).get("kind")
+            key = f"openai {call_type}"
+        else:
+            return
+        if span.start_time is not None and span.end_time is not None:
+            self.totals[key] = self.totals.get(key, 0) + round((span.end_time - span.start_time) / 1e6)
+
+    def take(self) -> dict[str, int]:
+        totals, self.totals = self.totals, {}
+        return totals
+
+
+SPANS = SpanTimes()
+
+
 @contextmanager
 def _capture_turn(store: list[turn_trace.ChatTurn]) -> Iterator[None]:
     """Keep a handle on each chat_turn so its token and cost totals can be read."""
@@ -170,6 +212,7 @@ async def run_one(user_id: uuid.UUID, run_tag: str, kind: str, index: int, quest
             error = str(event.get("code"))
 
     turns: list[turn_trace.ChatTurn] = []
+    SPANS.take()
     with _capture_turn(turns):
         await turn.run_turn(user_id, item, emit)
     usage = turns[0].usage if turns else turn_trace.TurnUsage()
@@ -188,6 +231,7 @@ async def run_one(user_id: uuid.UUID, run_tag: str, kind: str, index: int, quest
         embedding_tokens=usage.embedding_tokens,
         llm_calls=usage.llm_calls,
         cost_usd=round(usage.cost_usd, 6),
+        spans_ms=SPANS.take(),
     )
 
 
@@ -200,6 +244,12 @@ def percentile(values: list[int], pct: float) -> float | None:
     rank = (len(ordered) - 1) * pct / 100
     low, high = math.floor(rank), math.ceil(rank)
     return ordered[low] + (ordered[high] - ordered[low]) * (rank - low)
+
+
+def step_medians(rows: list[Result]) -> dict[str, float | None]:
+    """Median time per step across the questions where that step ran."""
+    names = sorted({name for r in rows for name in r.spans_ms})
+    return {name: percentile([r.spans_ms[name] for r in rows if name in r.spans_ms], 50) for name in names}
 
 
 def summarize(results: list[Result]) -> dict[str, dict[str, Any]]:
@@ -226,6 +276,7 @@ def summarize(results: list[Result]) -> dict[str, dict[str, Any]]:
             "avg_embedding_tokens": round(sum(r.embedding_tokens for r in ok) / n),
             "avg_llm_calls": round(sum(r.llm_calls for r in ok) / n, 2),
             "avg_cost_usd": round(sum(r.cost_usd for r in ok) / n, 6),
+            "step_p50_ms": step_medians(ok),
         }
     return summary
 
@@ -244,6 +295,8 @@ def print_summary(summary: dict[str, dict[str, Any]]) -> None:
               f"{s['avg_input_tokens']:>8}{s['avg_output_tokens']:>9}{s['avg_llm_calls']:>7}"
               f"{'$' + format(s['avg_cost_usd'], '.5f'):>10}")
         print(f"{'':<12}routes: {s['routes']}")
+        steps = ", ".join(f"{name} {ms / 1000:.2f}s" for name, ms in s["step_p50_ms"].items() if ms is not None)
+        print(f"{'':<12}step p50: {steps}")
 
 
 def load_questions(path: Path, types: list[str], per_type: int) -> dict[str, list[str]]:
@@ -297,6 +350,7 @@ async def main() -> int:
         return 2
 
     setup_observability("latency-bench")
+    trace.get_tracer_provider().add_span_processor(SPANS)  # type: ignore[attr-defined]
     _quiet_console()
     try:
         user_id = await find_user(args.email)
@@ -309,6 +363,7 @@ async def main() -> int:
         run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
         run_tag = f"[bench {run_id}]"
         turn.enqueue_turn_followups = _no_followups  # type: ignore[assignment]
+        await example_index()  # the API warms the router at startup; so does the benchmark
 
         results: list[Result] = []
         try:

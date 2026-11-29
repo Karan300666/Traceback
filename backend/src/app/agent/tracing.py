@@ -13,7 +13,7 @@ from app.agent.router import RouteDecision
 Node = Callable[[Any], Awaitable[dict[str, Any]]]
 
 
-def _summary(update: dict[str, Any]) -> dict[str, Any]:
+def summarize_update(update: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     decision = update.get("route_decision")
     if isinstance(decision, RouteDecision):
@@ -23,6 +23,9 @@ def _summary(update: dict[str, Any]) -> dict[str, Any]:
             out["router_score"] = round(decision.score, 4)
         if decision.margin is not None:
             out["router_margin"] = round(decision.margin, 4)
+        out["router_accepted"] = decision.accepted
+    if "plan_source" in update:
+        out["plan_source"] = update["plan_source"]
     plan = update.get("plan")
     if isinstance(plan, RetrievalPlan):
         out["route"] = plan.route.value
@@ -64,7 +67,7 @@ def traced(name: str, node: Node, attrs_from_input: Callable[[Any], dict[str, An
         with logfire.span(name, _span_name=name, **attrs) as span:
             update = await node(payload)
             if isinstance(update, dict):
-                summary = _summary(update)
+                summary = summarize_update(update)
                 if name == "fetch_source":
                     summary["result_count"] = len(update.get("evidence", []))
                 span.set_attributes(summary)

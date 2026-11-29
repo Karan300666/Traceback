@@ -1,13 +1,32 @@
-"""The fast router: rules for small talk (no model call) and the graph paths it opens."""
+"""The fast router: rules for small talk (no model call), the semantic router with its
+threshold fallback, and the graph paths they open."""
 
+import asyncio
+import uuid
 from typing import Any
 
 import pytest
 
+from app.agent.citations import JudgeResult
 from app.agent.graph import graph
+from app.agent.nodes import retrieval, route
 from app.agent.plan import RetrievalPlan, Route
-from app.agent.router import RouteLabel, is_small_talk, rule_route
+from app.agent.router import (
+    ExampleIndex,
+    RouteDecision,
+    RouteLabel,
+    decide,
+    is_small_talk,
+    route_scores,
+    rule_route,
+    skips_planner,
+)
 from app.services import llm
+
+S, G, SEARCH, MEM = RouteLabel.SMALL_TALK, RouteLabel.GENERAL, RouteLabel.NEEDS_SEARCH, RouteLabel.NEEDS_MEMORY
+
+
+# ---------- rules ----------
 
 
 @pytest.mark.parametrize(
@@ -21,7 +40,7 @@ from app.services import llm
 def test_small_talk_is_recognised(question: str) -> None:
     assert is_small_talk(question)
     decision = rule_route(question)
-    assert decision is not None and decision.label == RouteLabel.SMALL_TALK and decision.method == "rule"
+    assert decision is not None and decision.label == S and decision.method == "rule"
 
 
 @pytest.mark.parametrize(
@@ -38,14 +57,67 @@ def test_small_talk_is_recognised(question: str) -> None:
         "???",
     ],
 )
-def test_anything_else_goes_on_to_the_planner(question: str) -> None:
+def test_anything_else_is_not_small_talk_by_rule(question: str) -> None:
     assert not is_small_talk(question)
     assert rule_route(question) is None
 
 
+# ---------- semantic decision ----------
+
+
+def test_decide_accepts_only_a_close_and_clear_match() -> None:
+    scores = {S: 0.10, G: 0.40, SEARCH: 0.30, MEM: 0.05}
+    d = decide(scores, min_similarity=0.25, min_margin=0.08)
+    assert (d.label, d.accepted, d.method) == (G, True, "semantic")
+    assert d.score == pytest.approx(0.40) and d.margin == pytest.approx(0.10)
+
+    assert decide(scores, min_similarity=0.45, min_margin=0.08).accepted is False  # too far
+    assert decide(scores, min_similarity=0.25, min_margin=0.12).accepted is False  # too close to call
+    assert decide({G: 0.5, SEARCH: 0.5}, min_similarity=0.25, min_margin=0.01).accepted is False
+
+
+def test_route_score_is_the_mean_of_the_two_closest_examples() -> None:
+    index = ExampleIndex(key="k", version=1, labels=[G, G, G, SEARCH],
+                         vectors=[[1.0, 0.0], [0.6, 0.8], [0.0, 1.0], [0.0, 1.0]])
+    scores = route_scores([2.0, 0.0], index)  # not unit length: normalised first
+    assert scores[G] == pytest.approx((1.0 + 0.6) / 2)
+    assert scores[SEARCH] == pytest.approx(0.0)
+
+
+def _decision(label: RouteLabel, accepted: bool = True) -> RouteDecision:
+    return RouteDecision(label=label, method="semantic", score=0.5, margin=0.2, accepted=accepted)
+
+
+@pytest.mark.parametrize(
+    ("decision", "previous_route", "skips"),
+    [
+        (_decision(G), None, True),
+        (_decision(G), "no_retrieval", True),
+        (_decision(G), "external", False),  # a follow-up to a search: let the planner see it
+        (_decision(G), "memory", False),
+        (_decision(MEM), "external", True),
+        (_decision(S), "both", True),
+        (_decision(SEARCH), None, False),  # the planner writes the search keywords
+        (_decision(G, accepted=False), None, False),
+        (_decision(MEM, accepted=False), None, False),
+    ],
+)
+def test_when_the_router_replaces_the_planner(
+    decision: RouteDecision, previous_route: str | None, skips: bool
+) -> None:
+    assert skips_planner(decision, previous_route) is skips
+
+
+# ---------- graph paths ----------
+
+
 class FakeLLM:
+    """Structured calls take a moment, like a real request, so a cancelled planner can be seen:
+    `started` lists every call made, `structured` only those that finished."""
+
     def __init__(self) -> None:
         self.tiers: list[str] = []
+        self.started: list[str] = []
         self.structured: list[str] = []
 
     async def generate(self, prompt: str, system: str | None = None, *, tier: str = "fast") -> str:
@@ -53,7 +125,11 @@ class FakeLLM:
         return "Hello! How can I help?"
 
     async def generate_structured(self, prompt: str, schema: type[Any], system: str | None = None) -> Any:
+        self.started.append(schema.__name__)
+        await asyncio.sleep(0.05)
         self.structured.append(schema.__name__)
+        if schema is JudgeResult:
+            return JudgeResult(verdicts=[])
         return RetrievalPlan(reasoning="General.", route=Route.NO_RETRIEVAL, memory_query=None, steps=[])
 
 
@@ -65,22 +141,146 @@ def fake_llm(monkeypatch: pytest.MonkeyPatch) -> FakeLLM:
     return fake
 
 
-async def test_small_talk_skips_the_planner_and_uses_the_small_talk_tier(fake_llm: FakeLLM) -> None:
+# Four-dimensional "embeddings", one axis per route: a question vector says how close the
+# question is to each route's examples.
+INDEX = ExampleIndex(
+    key="test",
+    version=1,
+    labels=[S, G, SEARCH, MEM],
+    vectors=[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+)
+
+
+class FakeRouterEmbeddings:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.vector: list[float] = [0.0, 0.0, 0.0, 0.0]
+        self.fail = False
+        self.calls = 0
+        monkeypatch.setattr(route, "embed_query", self.embed_query)
+        monkeypatch.setattr(route, "example_index", self.example_index)
+
+    async def embed_query(self, text: str) -> list[float]:
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("embeddings down")
+        return self.vector
+
+    async def example_index(self) -> ExampleIndex:
+        return INDEX
+
+
+@pytest.fixture
+def router_vectors(monkeypatch: pytest.MonkeyPatch) -> FakeRouterEmbeddings:
+    return FakeRouterEmbeddings(monkeypatch)
+
+
+async def test_small_talk_skips_the_planner_and_uses_the_small_talk_tier(
+    fake_llm: FakeLLM, router_vectors: FakeRouterEmbeddings
+) -> None:
     result = await graph.ainvoke({"question": "thanks!", "user_id": "u", "connected": ["gmail"]})
 
-    assert fake_llm.structured == []  # no planner call
+    assert fake_llm.started == []  # no planner call, not even a cancelled one
     assert fake_llm.tiers == ["small_talk"]  # one answer call, fast model without reasoning
+    assert result["plan_source"] == "rule"
     assert result["plan"].route == Route.NO_RETRIEVAL
-    assert result["route_decision"].label == RouteLabel.SMALL_TALK
+    assert result["route_decision"].label == S
     assert result["citation_check"].checked is False  # nothing to check without retrieval
+    assert router_vectors.calls == 0  # rules need no embedding
 
 
-async def test_other_questions_still_go_through_the_planner(fake_llm: FakeLLM) -> None:
+async def test_confident_general_question_skips_the_planner(
+    fake_llm: FakeLLM, router_vectors: FakeRouterEmbeddings
+) -> None:
+    router_vectors.vector = [0.0, 0.9, 0.3, 0.0]
+    result = await graph.ainvoke({"question": "What is an API?", "user_id": "u", "connected": ["gmail"]})
+
+    # The planner started alongside the router and was cancelled once the router decided.
+    assert fake_llm.started == ["RetrievalPlan"] and fake_llm.structured == []
+    assert fake_llm.tiers == ["answer"]
+    assert result["plan"].route == Route.NO_RETRIEVAL
+    assert result["plan_source"] == "semantic"
+    assert result["route_decision"].label == G and result["route_decision"].accepted
+    assert result["question_vector"] == [0.0, 0.9, 0.3, 0.0]  # kept for later steps
+
+
+async def test_uncertain_question_falls_back_to_the_planner(
+    fake_llm: FakeLLM, router_vectors: FakeRouterEmbeddings
+) -> None:
+    router_vectors.vector = [0.0, 0.62, 0.6, 0.0]  # general by a hair: below the margin
+    result = await graph.ainvoke({"question": "How is the launch going?", "user_id": "u", "connected": []})
+
+    assert fake_llm.structured == ["RetrievalPlan"]
+    assert result["route_decision"].accepted is False
+    assert result["plan_source"] == "planner"
+    assert result["question_vector"] == [0.0, 0.62, 0.6, 0.0]  # still kept for later steps
+
+
+async def test_general_after_a_search_goes_to_the_planner(
+    fake_llm: FakeLLM, router_vectors: FakeRouterEmbeddings
+) -> None:
+    router_vectors.vector = [0.0, 0.9, 0.3, 0.0]
+    await graph.ainvoke({"question": "and last week?", "user_id": "u", "connected": ["gmail"],
+                         "previous_route": "external", "recent_messages": []})
+    assert fake_llm.structured == ["RetrievalPlan"]
+
+
+async def test_search_question_always_goes_to_the_planner(
+    fake_llm: FakeLLM, router_vectors: FakeRouterEmbeddings
+) -> None:
+    router_vectors.vector = [0.0, 0.1, 0.95, 0.0]
+    result = await graph.ainvoke({"question": "Any mail from Sam?", "user_id": "u", "connected": []})
+
+    assert fake_llm.structured == ["RetrievalPlan"]
+    assert result["route_decision"].label == SEARCH
+
+
+async def test_memory_question_recalls_memories_without_the_planner(
+    fake_llm: FakeLLM, router_vectors: FakeRouterEmbeddings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router_vectors.vector = [0.0, 0.1, 0.1, 0.9]
+    queries: list[str] = []
+
+    async def fake_recall(session: Any, user_id: uuid.UUID, query: str) -> list[Any]:
+        queries.append(query)
+        return []
+
+    monkeypatch.setattr(retrieval, "recall_memories", fake_recall)
+    result = await graph.ainvoke(
+        {"question": "What is my role?", "user_id": str(uuid.uuid4()), "connected": ["jira"]}
+    )
+
+    assert "RetrievalPlan" not in fake_llm.structured  # started, then cancelled
+    assert queries == ["What is my role?"]
+    assert result["plan"].route == Route.MEMORY
+
+
+async def test_router_failure_falls_back_to_the_planner(
+    fake_llm: FakeLLM, router_vectors: FakeRouterEmbeddings
+) -> None:
+    router_vectors.fail = True
     result = await graph.ainvoke({"question": "What is an API?", "user_id": "u", "connected": []})
 
     assert fake_llm.structured == ["RetrievalPlan"]
     assert fake_llm.tiers == ["answer"]
     assert "route_decision" not in result
+    assert result["plan_source"] == "planner"
+
+
+async def test_a_cancelled_turn_also_cancels_the_planner(
+    fake_llm: FakeLLM, router_vectors: FakeRouterEmbeddings
+) -> None:
+    router_vectors.vector = [0.0, 0.62, 0.6, 0.0]  # undecided: the turn waits for the planner
+    run = asyncio.create_task(graph.ainvoke({"question": "q", "user_id": "u", "connected": []}))
+    for _ in range(200):  # wait (at most 2 s) until the planner is running
+        if fake_llm.started:
+            break
+        await asyncio.sleep(0.01)
+    assert fake_llm.started == ["RetrievalPlan"]
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    await asyncio.sleep(0.1)
+    assert fake_llm.structured == []  # the planner never finished
 
 
 async def test_small_talk_tier_runs_the_fast_model_without_reasoning(monkeypatch: pytest.MonkeyPatch) -> None:

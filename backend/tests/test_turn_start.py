@@ -7,7 +7,14 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 
 from app.core.crypto import encrypt
-from app.db.models import Connection, ConnectionStatus, Conversation, Message, MessageRole, Provider
+from app.db.models import (
+    Connection,
+    ConnectionStatus,
+    Conversation,
+    Message,
+    MessageRole,
+    Provider,
+)
 from app.db.session import SessionLocal
 from app.services.conversations import RECENT_MESSAGES, add_message, start_turn
 
@@ -128,3 +135,17 @@ async def test_add_message_saves_metadata_and_touches_the_conversation(make_user
     assert message.meta == {"route": "memory"}
     conversation = await _conversation_row(conversation_id)
     assert conversation is not None and conversation.updated_at > BASE_TIME
+
+
+async def test_previous_route_is_the_last_answers_route(make_user: MakeUser) -> None:
+    user = await make_user()
+    conversation_id = await _conversation(user, messages=0)
+    await add_message(conversation_id, MessageRole.ASSISTANT, "older", {"route": "no_retrieval"})
+    await add_message(conversation_id, MessageRole.USER, "q")
+    await add_message(conversation_id, MessageRole.ASSISTANT, "newer", {"route": "external"})
+
+    start = await start_turn(user, conversation_id, "and last week?")
+
+    assert start is not None and start.previous_route == "external"
+    fresh = await start_turn(user, None, "first question")
+    assert fresh is not None and fresh.previous_route is None

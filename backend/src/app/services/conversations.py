@@ -88,6 +88,7 @@ class TurnStart:
     summary: str | None
     recent_messages: list[dict[str, str]]  # oldest first, without the new question
     connected: list[str]  # connected sources, sorted
+    previous_route: str | None  # route of the last answer in the conversation
 
 
 # Everything a turn needs before the agent runs, in ONE statement (one round trip to the
@@ -105,6 +106,7 @@ WITH conv AS (
 SELECT (SELECT count(*) FROM msg) AS inserted,
        NULL::text AS summary,
        '[]'::json AS recent,
+       NULL::text AS previous_route,
        ARRAY(SELECT DISTINCT provider::text FROM connections WHERE user_id = :user_id) AS connected
 """)
 
@@ -126,6 +128,9 @@ SELECT (SELECT count(*) FROM msg) AS inserted,
           FROM (SELECT role, content, created_at FROM messages
                  WHERE conversation_id IN (SELECT id FROM conv)
                  ORDER BY created_at DESC LIMIT :recent) AS r) AS recent,
+       (SELECT m.metadata ->> 'route' FROM messages AS m
+         WHERE m.conversation_id IN (SELECT id FROM conv) AND m.role = 'assistant'
+         ORDER BY m.created_at DESC LIMIT 1) AS previous_route,
        ARRAY(SELECT DISTINCT provider::text FROM connections WHERE user_id = :user_id) AS connected
 """)
 
@@ -157,6 +162,7 @@ async def start_turn(
         summary=row.summary,
         recent_messages=[{"role": str(m["role"]), "content": str(m["content"])} for m in recent],
         connected=sorted(set(row.connected or [])),
+        previous_route=row.previous_route,
     )
 
 

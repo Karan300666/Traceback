@@ -79,9 +79,8 @@ async def run_graph(
                     for key in _KEEP:
                         if key in update:
                             result[key] = update[key]
-                    if node in ("route_question", "planner") and "plan" in update:
-                        decision = update.get("route_decision")
-                        await on_plan(update["plan"], decision.method if decision else "planner")
+                    if "plan" in update:
+                        await on_plan(update["plan"], update.get("plan_source", "planner"))
     except TimeoutError:
         log.error("turn_timed_out")  # the caller handles it like any failed run
         raise
@@ -100,6 +99,7 @@ def graph_input_for(
         "connected": start.connected,
         "summary": start.summary,
         "recent_messages": start.recent_messages,
+        "previous_route": start.previous_route,
     }
 
 

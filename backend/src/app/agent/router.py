@@ -2,18 +2,35 @@
 
 1. Rules: a message made only of greetings, thanks, acknowledgements or goodbyes is small talk.
    No model call.
-2. Otherwise the planner decides (the semantic router is added in front of it separately).
+2. Semantic: the question is embedded once and compared with the example questions in
+   router_examples.toml. The best route is used only if it is close enough
+   (ROUTER_MIN_SIMILARITY) and clearly ahead of the next route (ROUTER_MIN_MARGIN).
+3. Otherwise, and for needs_search (only the planner writes search keywords), the planner decides.
 
 A decision the router makes becomes an ordinary RetrievalPlan, so the plan event, the answer
 prompt, the citation check and the saved metadata work the same as for a planned turn.
 """
 
+import hashlib
+import math
 import re
+import tomllib
+from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 
+import structlog
 from pydantic import BaseModel
 
 from app.agent.plan import RetrievalPlan, Route
+from app.core.config import get_settings
+from app.services.embeddings import EMBEDDING_MODEL, embed_many
+
+log = structlog.get_logger()
+
+EXAMPLES_PATH = Path(__file__).resolve().parent / "router_examples.toml"
+# A route's score is the mean of its TOP_K closest examples: steadier than the single closest.
+TOP_K = 2
 
 
 class RouteLabel(StrEnum):
@@ -26,8 +43,10 @@ class RouteLabel(StrEnum):
 class RouteDecision(BaseModel):
     label: RouteLabel
     method: str  # "rule" or "semantic"
-    score: float | None  # semantic only: best similarity
+    score: float | None  # semantic only: the best route's score
     margin: float | None  # semantic only: lead over the next route
+    # False: the semantic match was too weak or too close to call, so the planner decides.
+    accepted: bool = True
 
 
 # Whole-message small talk: one or more of these phrases and nothing else. Anything with a
@@ -70,13 +89,111 @@ def rule_route(question: str) -> RouteDecision | None:
     return None
 
 
-def plan_for(decision: RouteDecision) -> RetrievalPlan:
+# ---------- semantic routing ----------
+
+
+@dataclass(frozen=True)
+class ExampleIndex:
+    key: str  # file hash + embedding model: a change in either means re-embedding
+    version: int
+    labels: list[RouteLabel]
+    vectors: list[list[float]]  # unit length, so a dot product is the cosine similarity
+
+
+def _unit(vector: list[float]) -> list[float]:
+    norm = math.sqrt(sum(x * x for x in vector))
+    return [x / norm for x in vector] if norm else vector
+
+
+def load_examples(path: Path = EXAMPLES_PATH) -> tuple[str, int, list[tuple[RouteLabel, str]]]:
+    raw = path.read_bytes()
+    data = tomllib.loads(raw.decode("utf-8"))
+    examples = [(label, str(text)) for label in RouteLabel for text in data.get(label.value, [])]
+    key = hashlib.sha256(raw + EMBEDDING_MODEL.encode()).hexdigest()[:16]
+    return key, int(data.get("version", 0)), examples
+
+
+_index: ExampleIndex | None = None
+
+
+async def example_index() -> ExampleIndex:
+    """The examples' vectors: one batched embedding call per process (and per file change).
+    Two questions arriving together before it exists may both embed; harmless."""
+    global _index
+    key, version, examples = load_examples()
+    if _index is None or _index.key != key:
+        vectors = await embed_many([text for _, text in examples], kind="router_examples")
+        _index = ExampleIndex(key, version, [label for label, _ in examples], [_unit(v) for v in vectors])
+        log.info("router_examples_embedded", version=version, examples=len(examples))
+    return _index
+
+
+def route_scores(question_vector: list[float], index: ExampleIndex) -> dict[RouteLabel, float]:
+    q = _unit(question_vector)
+    by_label: dict[RouteLabel, list[float]] = {}
+    for label, vector in zip(index.labels, index.vectors, strict=True):
+        by_label.setdefault(label, []).append(sum(a * b for a, b in zip(q, vector, strict=True)))
+    scores: dict[RouteLabel, float] = {}
+    for label, sims in by_label.items():
+        top = sorted(sims, reverse=True)[:TOP_K]
+        scores[label] = sum(top) / len(top)
+    return scores
+
+
+def decide(scores: dict[RouteLabel, float], min_similarity: float, min_margin: float) -> RouteDecision:
+    ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
+    label, best = ranked[0]
+    runner_up = ranked[1][1] if len(ranked) > 1 else 0.0
+    margin = best - runner_up
+    return RouteDecision(
+        label=label,
+        method="semantic",
+        score=best,
+        margin=margin,
+        accepted=best >= min_similarity and margin >= min_margin,
+    )
+
+
+def semantic_route(question_vector: list[float], index: ExampleIndex) -> RouteDecision:
+    settings = get_settings()
+    return decide(
+        route_scores(question_vector, index), settings.router_min_similarity, settings.router_min_margin
+    )
+
+
+_RETRIEVAL_ROUTES = {Route.MEMORY.value, Route.EXTERNAL.value, Route.BOTH.value}
+
+
+def skips_planner(decision: RouteDecision, previous_route: str | None) -> bool:
+    """Whether the router's decision replaces the planner for this question."""
+    if not decision.accepted or decision.label == RouteLabel.NEEDS_SEARCH:
+        return False  # too uncertain, or needs search keywords, which only the planner writes
+    # Right after a search, "and last week?" looks general but continues the search.
+    follows_search = previous_route in _RETRIEVAL_ROUTES
+    return not (decision.label == RouteLabel.GENERAL and follows_search)
+
+
+def plan_for(decision: RouteDecision, question: str) -> RetrievalPlan:
     """The plan a router decision stands for (only routes that skip the planner)."""
     if decision.label == RouteLabel.SMALL_TALK:
         return RetrievalPlan(
             reasoning="Small talk: answered directly, without searching.",
             route=Route.NO_RETRIEVAL,
             memory_query=None,
+            steps=[],
+        )
+    if decision.label == RouteLabel.GENERAL:
+        return RetrievalPlan(
+            reasoning="General question: answered directly, without searching your sources.",
+            route=Route.NO_RETRIEVAL,
+            memory_query=None,
+            steps=[],
+        )
+    if decision.label == RouteLabel.NEEDS_MEMORY:
+        return RetrievalPlan(
+            reasoning="About you: answered from what you have told me, without searching your sources.",
+            route=Route.MEMORY,
+            memory_query=question,
             steps=[],
         )
     raise ValueError(f"route {decision.label} needs the planner")

@@ -58,8 +58,13 @@ class FakeClient:
         class Embeddings:
             async def create(self, **kwargs: Any) -> SimpleNamespace:
                 outer.calls.append(("embed", kwargs))
-                return SimpleNamespace(data=[SimpleNamespace(embedding=[0.1] * outer.vector_size)],
-                                       usage=SimpleNamespace(prompt_tokens=7))
+                inputs = kwargs["input"]
+                # Returned in reverse order: the client must sort by index.
+                data = [
+                    SimpleNamespace(index=i, embedding=[0.1 + i] * outer.vector_size)
+                    for i in range(len(inputs))
+                ][::-1]
+                return SimpleNamespace(data=data, usage=SimpleNamespace(prompt_tokens=7))
 
         self.responses = Responses()
         self.embeddings = Embeddings()
@@ -167,8 +172,18 @@ async def test_citation_judge_marks_unchecked_when_the_model_fails(fake: FakeCli
 async def test_embeddings_use_text_embedding_3_small_at_1536(fake: FakeClient) -> None:
     vector = await embeddings.embed_query("hello")
     _, sent = fake.calls[0]
-    assert sent == {"model": "text-embedding-3-small", "input": "hello", "dimensions": 1536}
+    assert sent == {"model": "text-embedding-3-small", "input": ["hello"], "dimensions": 1536}
     assert len(vector) == EMBEDDING_DIMENSIONS
+
+
+async def test_embed_many_is_one_call_in_input_order(fake: FakeClient) -> None:
+    vectors = await embeddings.embed_many(["a", "b", "c"])
+
+    assert [name for name, _ in fake.calls] == ["embed"]
+    assert fake.calls[0][1]["input"] == ["a", "b", "c"]
+    assert [v[0] for v in vectors] == pytest.approx([0.1, 1.1, 2.1])
+    assert await embeddings.embed_many([]) == []
+    assert len(fake.calls) == 1  # nothing to embed: no call
 
 
 async def test_wrong_embedding_size_raises(fake: FakeClient) -> None:

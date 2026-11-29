@@ -42,6 +42,13 @@ class Settings(BaseSettings):
     # only drops clear junk and the relative margin does the real filtering.
     evidence_min_similarity: float = 0.25
     evidence_relative_margin: float = 0.15
+    # Semantic router (agent/router.py): skip the planner only when the question's best route
+    # scores at least router_min_similarity and leads the next route by router_min_margin.
+    # Tune with scripts/router_check.py. Set 2026-11-30 on 48 held-out questions: general
+    # questions score low against any examples (0.20-0.43), so the margin does the work; every
+    # wrong route there had a margin under 0.04, and 0.08 accepted 30 with none wrong.
+    router_min_similarity: float = 0.25
+    router_min_margin: float = 0.08
     auth_secret: SecretStr
     internal_api_key: SecretStr
     resend_api_key: SecretStr | None = None

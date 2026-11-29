@@ -4,7 +4,6 @@ from langgraph.types import Send
 from app.agent.nodes.answer import generate_answer, return_answer
 from app.agent.nodes.check import check_citations
 from app.agent.nodes.context import load_context
-from app.agent.nodes.planner import planner_node
 from app.agent.nodes.retrieval import (
     fetch_source,
     memory_search,
@@ -35,19 +34,11 @@ def route_after_plan(state: AgentState) -> list[Send] | str:
     return sends or "generate_answer"
 
 
-def route_after_router(state: AgentState) -> list[Send] | str:
-    """The router decided: go where its plan leads. Undecided: ask the planner."""
-    if "plan" not in state:
-        return "planner"
-    return route_after_plan(state)
-
-
 def build_graph():  # type: ignore[no-untyped-def]
     builder = StateGraph(AgentState)
 
     builder.add_node("load_context", traced("load_context", load_context))
     builder.add_node("route_question", traced("route_question", route_question))
-    builder.add_node("planner", traced("planner", planner_node))
     builder.add_node("memory_search", traced("memory_search", memory_search))
     builder.add_node("fetch_source", traced("fetch_source", fetch_source, source_of))
     builder.add_node("merge_evidence", traced("merge_evidence", merge_evidence))
@@ -58,13 +49,9 @@ def build_graph():  # type: ignore[no-untyped-def]
 
     builder.add_edge(START, "load_context")
     builder.add_edge("load_context", "route_question")
+    # route_question always makes the plan (rule, semantic router, or the planner inside it).
     builder.add_conditional_edges(
         "route_question",
-        route_after_router,
-        ["planner", "memory_search", "fetch_source", "generate_answer"],
-    )
-    builder.add_conditional_edges(
-        "planner",
         route_after_plan,
         ["memory_search", "fetch_source", "generate_answer"],
     )

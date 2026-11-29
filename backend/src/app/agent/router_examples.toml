@@ -1,0 +1,95 @@
+# Example questions for the semantic router (app/agent/router.py).
+#
+# A question is compared with every example; the route whose examples it resembles most wins,
+# if the match is close enough and clearly ahead of the next route (ROUTER_MIN_SIMILARITY,
+# ROUTER_MIN_MARGIN). Otherwise the planner decides.
+#
+# Bump `version` whenever examples change, then re-check the thresholds:
+#   uv run python scripts/router_check.py
+# Keep the held-out questions in scripts/router_check.py and the benchmark questions out of
+# this file, or the check measures nothing.
+version = 1
+
+small_talk = [
+  "hey, how's your day going?",
+  "you're the best",
+  "lol",
+  "haha nice one",
+  "good night!",
+  "nice to meet you",
+  "what's new with you?",
+  "I'm back",
+  "hope you're doing well",
+  "that was quick, thanks a bunch",
+  "oops, never mind",
+  "sorry, my mistake",
+  "you rock",
+  "happy friday!",
+  "morning! ready to work?",
+  "hmm ok",
+]
+
+general = [
+  "What is the difference between TCP and UDP?",
+  "Explain what a REST API is.",
+  "How do I write a SQL query that joins two tables?",
+  "What's a good way to structure a weekly status report?",
+  "Write a polite email declining a meeting invitation.",
+  "What does KPI mean?",
+  "Give me tips for giving constructive feedback to a colleague.",
+  "How does compound interest work?",
+  "What is the capital of Canada?",
+  "Translate 'thank you for your patience' into Spanish.",
+  "What are the main principles of scrum?",
+  "How should I prepare for a job interview?",
+  "Summarize the key ideas of design thinking.",
+  "What is a good name for a team offsite event?",
+  "How do I center a div in CSS?",
+  "What are your capabilities?",
+  "How do I connect my Gmail account?",
+  "What's your name?",
+  "Rewrite this sentence to sound more professional: we cant make it friday",
+  "What is the difference between a bug and a feature request?",
+  "How many hours are in a work week of five eight-hour days?",
+  "What is a retrospective meeting?",
+]
+
+needs_search = [
+  "What did Priya email me about yesterday?",
+  "Show me the latest messages from my manager.",
+  "Which tickets are blocked in Jira right now?",
+  "What's the status of PROJ-142?",
+  "Find the meeting notes from last Tuesday's planning session.",
+  "Did the client reply about the contract?",
+  "What deadlines do I have this week?",
+  "Who is assigned to the login bug?",
+  "What did the team decide about the release date?",
+  "Summarize the emails about the budget review.",
+  "Is there a Notion page about our hiring process?",
+  "What tasks are still open for the mobile app?",
+  "When is my next meeting with the design team?",
+  "Has anyone sent me the Q3 report?",
+  "What changed in the project plan this month?",
+  "List the bugs reported in the last two days.",
+  "What's on our product roadmap?",
+  "Did HR send anything about the new leave policy?",
+  "What are the action items from the kickoff meeting?",
+  "Find the invoice from our cloud provider.",
+  "What's the latest update on the onboarding project?",
+  "Which issues did Alex close last week?",
+]
+
+needs_memory = [
+  "What is my job title?",
+  "What project am I working on?",
+  "Do you remember what team I'm on?",
+  "What did I tell you about my preferences?",
+  "Which time zone am I in?",
+  "What do you know about me?",
+  "Who is my manager, as far as you remember?",
+  "Remind me what I said my main goal was.",
+  "What format do I like my summaries in?",
+  "What's my role on the project again?",
+  "What nickname did I give the analytics project?",
+  "Have I told you which programming language I use most?",
+]

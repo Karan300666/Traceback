@@ -41,7 +41,13 @@ All model calls go through `backend/src/app/services/llm.py` (Responses API: `re
 | `OPENAI_MODEL_ANSWER` | `gpt-5.4-2026-03-05` | The answer (`tier="answer"`, passed only by `generate_answer`). |
 | `OPENAI_REASONING_EFFORT_FAST` / `_ANSWER` | `none` / `low` | Both models accept none, low, medium, high, xhigh. |
 
-Routing (`agent/router.py`, node `route_question` after `load_context`): a message made only of greetings, thanks, acknowledgements or goodbyes is small talk by rule (no model call). It skips the planner and is answered by `OPENAI_MODEL_FAST` at effort `none` (`tier="small_talk"`). Everything else goes to the planner.
+Routing (`agent/router.py`, node `route_question` after `load_context`; it always makes the plan):
+
+1. Rule: a message made only of greetings, thanks, acknowledgements or goodbyes is small talk (no model call), answered by `OPENAI_MODEL_FAST` at effort `none` (`tier="small_talk"`).
+2. Semantic router: the question is embedded once (the vector stays in the state as `question_vector`) and compared with the versioned examples in `agent/router_examples.toml`. A route is used only when its score is at least `ROUTER_MIN_SIMILARITY` (0.25) and leads the next route by `ROUTER_MIN_MARGIN` (0.08). `general` and `needs_memory` skip the planner; `needs_search` never does (only the planner writes search keywords); `general` right after a retrieval answer (`previous_route`) also goes to the planner.
+3. The planner starts at the same time as the router's embedding call and is cancelled when the router decides, so an undecided question waits only for the planner. `plan_source` (and `route_decided_by` on `chat_turn`) records rule, semantic or planner.
+
+After changing the examples, bump their `version` and re-check the thresholds with `scripts/router_check.py` (held-out questions; `--bench` adds counts for `bench/questions.toml`). Never copy benchmark questions into the examples.
 | `LLM_TIMEOUT_SECONDS`, `LLM_MAX_RETRIES`, `TURN_TIMEOUT_SECONDS` | `45`, `1`, `150` | Per request, SDK retries, whole question. |
 | `MEMORY_MIN_SIMILARITY`, `MEMORY_CANDIDATE_SIMILARITY`, `MEMORY_DUPLICATE_SIMILARITY`, `EVIDENCE_MIN_SIMILARITY`, `EVIDENCE_RELATIVE_MARGIN` | see `config.py` | Embedding thresholds: re-tune with `scripts/similarity_check.py` when the embedding model changes. |
 
