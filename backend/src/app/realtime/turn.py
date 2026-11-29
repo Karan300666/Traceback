@@ -13,7 +13,7 @@ from app.core.config import get_settings
 from app.db.models import MessageRole
 from app.jobs.enqueue import enqueue_turn_followups
 from app.schemas.conversations import TurnMetadata
-from app.services import connections, conversations
+from app.services import conversations
 
 log = structlog.get_logger()
 
@@ -88,6 +88,21 @@ async def run_graph(
     return result
 
 
+def graph_input_for(
+    user_id: uuid.UUID, question: str, start: conversations.TurnStart
+) -> dict[str, Any]:
+    """The agent's input, with the thread context already loaded by start_turn."""
+    return {
+        "question": question,
+        "user_id": str(user_id),
+        "conversation_id": str(start.conversation_id),
+        "user_message_id": str(start.user_message_id),
+        "connected": start.connected,
+        "summary": start.summary,
+        "recent_messages": start.recent_messages,
+    }
+
+
 def evidence_counts(result: dict[str, Any]) -> dict[str, int]:
     """Evidence the answer was built from: ranked source items, plus recalled memories."""
     return {
@@ -128,32 +143,19 @@ async def _run_turn(
     user_message_id: uuid.UUID | None = None
     answer_saved = False
     try:
-        if item.conversation_id is None:
-            conversation_id = await conversations.create_conversation(
-                user_id, conversations.make_title(item.question)
-            )
-        elif await conversations.conversation_exists(user_id, item.conversation_id):
-            conversation_id = item.conversation_id
-        else:
+        start = await conversations.start_turn(user_id, item.conversation_id, item.question)
+        if start is None:
             turn.failed("failed", "conversation_not_found")
             await emit({"type": "error", "turn_id": turn_id, "code": "conversation_not_found"})
             return None
+        conversation_id, user_message_id = start.conversation_id, start.user_message_id
 
         turn.conversation(str(conversation_id))
-        user_message_id = await conversations.add_message(
-            conversation_id, MessageRole.USER, item.question
-        )
         await emit(
             {"type": "started", "turn_id": turn_id, "conversation_id": str(conversation_id)}
         )
 
-        graph_input = {
-            "question": item.question,
-            "user_id": str(user_id),
-            "conversation_id": str(conversation_id),
-            "user_message_id": str(user_message_id),
-            "connected": await connections.connected_sources(user_id),
-        }
+        graph_input = graph_input_for(user_id, item.question, start)
         async def send_plan(plan: RetrievalPlan, decided_by: str) -> None:
             await emit(_plan_event(turn_id, plan))
             turn.plan_sent(plan.route.value, [s.source.value for s in plan.steps], decided_by)

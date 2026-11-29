@@ -83,6 +83,8 @@ The backend accepts a WebSocket only when the page's origin equals its `FRONTEND
 
 ## Chat rules
 
+- Database round trips dominate reply time when the database is remote (about 300 ms each to Neon from a dev machine). The pool has no pre-ping (`pool_recycle=240` instead). Use `SingleStatementSession` (autocommit, one round trip) for a single read or a single atomic write; use `SessionLocal` when several statements must succeed together. A turn's setup is one statement (`conversations.start_turn`: ownership check, question insert, summary, recent messages, connected sources), and so is saving a message (`add_message`).
+
 - The access token never reaches the browser. The browser gets a one-time WebSocket ticket from the `getWsTicket()` server action and connects with `?ticket=`.
 - Every server action that touches user data calls `getSession()`.
 - Socket protocol and reconnect rules live in `frontend/src/lib/chat/chat-socket.ts`; keep them in sync with `backend/src/app/api/routes/ws.py` and `backend/src/app/realtime/`.

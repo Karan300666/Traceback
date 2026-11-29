@@ -1,14 +1,16 @@
+import json
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
 import structlog
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import aliased
 
 from app.db.models import Conversation, Message, MessageRole
-from app.db.session import SessionLocal
+from app.db.session import SessionLocal, SingleStatementSession
 from app.services import llm
 
 log = structlog.get_logger()
@@ -46,24 +48,116 @@ async def conversation_exists(user_id: uuid.UUID, conversation_id: uuid.UUID) ->
         return (await session.execute(stmt)).scalar_one_or_none() is not None
 
 
+# One statement: insert the message and touch the conversation (atomic, one round trip).
+_ADD_MESSAGE = text("""
+WITH msg AS (
+    INSERT INTO messages (id, conversation_id, role, content, metadata)
+    VALUES (:message_id, :conversation_id, :role, :content, CAST(:meta AS jsonb))
+), touched AS (
+    UPDATE conversations SET updated_at = now() WHERE id = :conversation_id
+)
+SELECT 1
+""")
+
+
 async def add_message(
     conversation_id: uuid.UUID,
     role: MessageRole,
     content: str,
     meta: dict[str, Any] | None = None,
 ) -> uuid.UUID:
-    async with SessionLocal() as session:
-        message = Message(
-            conversation_id=conversation_id, role=role, content=content, meta=meta
-        )
-        session.add(message)
+    message_id = uuid.uuid4()
+    async with SingleStatementSession() as session:
         await session.execute(
-            update(Conversation)
-            .where(Conversation.id == conversation_id)
-            .values(updated_at=func.now())
+            _ADD_MESSAGE,
+            {
+                "message_id": message_id,
+                "conversation_id": conversation_id,
+                "role": role.value,
+                "content": content,
+                "meta": json.dumps(meta) if meta is not None else None,
+            },
         )
-        await session.commit()
-        return message.id
+    return message_id
+
+
+@dataclass(frozen=True)
+class TurnStart:
+    conversation_id: uuid.UUID
+    user_message_id: uuid.UUID
+    summary: str | None
+    recent_messages: list[dict[str, str]]  # oldest first, without the new question
+    connected: list[str]  # connected sources, sorted
+
+
+# Everything a turn needs before the agent runs, in ONE statement (one round trip to the
+# database instead of about 18): data-modifying CTEs always run to completion, and all parts
+# see the same snapshot, so the recent messages never include the question being inserted.
+_START_NEW = text("""
+WITH conv AS (
+    INSERT INTO conversations (id, user_id, title) VALUES (:conversation_id, :user_id, :title)
+    RETURNING id
+), msg AS (
+    INSERT INTO messages (id, conversation_id, role, content)
+    SELECT :message_id, id, 'user', :content FROM conv
+    RETURNING id
+)
+SELECT (SELECT count(*) FROM msg) AS inserted,
+       NULL::text AS summary,
+       '[]'::json AS recent,
+       ARRAY(SELECT DISTINCT provider::text FROM connections WHERE user_id = :user_id) AS connected
+""")
+
+# Only the user's own conversation matches `conv`; for anyone else nothing is inserted.
+_START_EXISTING = text("""
+WITH conv AS (
+    SELECT id, summary FROM conversations WHERE id = :conversation_id AND user_id = :user_id
+), msg AS (
+    INSERT INTO messages (id, conversation_id, role, content)
+    SELECT :message_id, id, 'user', :content FROM conv
+    RETURNING id
+), touched AS (
+    UPDATE conversations SET updated_at = now() WHERE id IN (SELECT id FROM conv)
+)
+SELECT (SELECT count(*) FROM msg) AS inserted,
+       (SELECT summary FROM conv) AS summary,
+       (SELECT coalesce(json_agg(json_build_object('role', r.role, 'content', r.content)
+                                 ORDER BY r.created_at), '[]'::json)
+          FROM (SELECT role, content, created_at FROM messages
+                 WHERE conversation_id IN (SELECT id FROM conv)
+                 ORDER BY created_at DESC LIMIT :recent) AS r) AS recent,
+       ARRAY(SELECT DISTINCT provider::text FROM connections WHERE user_id = :user_id) AS connected
+""")
+
+
+async def start_turn(
+    user_id: uuid.UUID, conversation_id: uuid.UUID | None, question: str
+) -> TurnStart | None:
+    """Create the conversation (or check it is the user's), save the question, and load the
+    thread context and connected sources. None when the conversation is not the user's."""
+    message_id = uuid.uuid4()
+    params: dict[str, Any] = {"user_id": user_id, "message_id": message_id, "content": question}
+    if conversation_id is None:
+        conversation_id = uuid.uuid4()
+        statement = _START_NEW
+        params["title"] = make_title(question)
+    else:
+        statement = _START_EXISTING
+        params["recent"] = RECENT_MESSAGES
+    params["conversation_id"] = conversation_id
+
+    async with SingleStatementSession() as session:
+        row = (await session.execute(statement, params)).one()
+    if row.inserted != 1:
+        return None
+    recent = row.recent if isinstance(row.recent, list) else json.loads(row.recent or "[]")
+    return TurnStart(
+        conversation_id=conversation_id,
+        user_message_id=message_id,
+        summary=row.summary,
+        recent_messages=[{"role": str(m["role"]), "content": str(m["content"])} for m in recent],
+        connected=sorted(set(row.connected or [])),
+    )
 
 
 async def remove_unanswered_question(

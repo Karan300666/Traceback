@@ -9,10 +9,15 @@ from app.api.limits import limit_chat
 from app.core import turn_trace
 from app.db.models import MessageRole
 from app.jobs.enqueue import enqueue_turn_followups
-from app.realtime.turn import evidence_counts, remove_failed_question, run_graph
+from app.realtime.turn import (
+    evidence_counts,
+    graph_input_for,
+    remove_failed_question,
+    run_graph,
+)
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.schemas.conversations import TurnMetadata
-from app.services import connections, conversations
+from app.services import conversations
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -27,36 +32,19 @@ async def chat(
     # The chat_turn span ends when the response is ready to send. A child of this request's
     # span: unlike a WebSocket, an HTTP request ends with its response.
     with turn_trace.chat_turn(uuid.uuid4().hex, "http", received_at) as turn:
-        if body.conversation_id is None:
-            conversation_id = await conversations.create_conversation(
-                user_id, conversations.make_title(body.question)
-            )
-        else:
-            if not await conversations.conversation_exists(user_id, body.conversation_id):
-                turn.failed("failed", "conversation_not_found")
-                raise HTTPException(status_code=404, detail="Conversation not found")
-            conversation_id = body.conversation_id
+        start = await conversations.start_turn(user_id, body.conversation_id, body.question)
+        if start is None:
+            turn.failed("failed", "conversation_not_found")
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        conversation_id, user_message_id = start.conversation_id, start.user_message_id
         turn.conversation(str(conversation_id))
-
-        user_message_id = await conversations.add_message(
-            conversation_id, MessageRole.USER, body.question
-        )
 
         async def plan_ready(plan: RetrievalPlan, decided_by: str) -> None:
             # No plan event over HTTP: time_to_plan_ms is when the plan is ready.
             turn.plan_sent(plan.route.value, [s.source.value for s in plan.steps], decided_by)
 
         try:
-            result = await run_graph(
-                {
-                    "question": body.question,
-                    "user_id": str(user_id),
-                    "conversation_id": str(conversation_id),
-                    "user_message_id": str(user_message_id),
-                    "connected": await connections.connected_sources(user_id),
-                },
-                plan_ready,
-            )
+            result = await run_graph(graph_input_for(user_id, body.question, start), plan_ready)
             answer = result["answer"]
             sources = result.get("sources", [])
             meta = TurnMetadata.build(result["plan"], sources, result["citation_check"])

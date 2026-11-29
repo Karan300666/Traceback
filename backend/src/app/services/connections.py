@@ -18,7 +18,7 @@ from app.core.config import get_settings
 from app.core.crypto import DecryptionError, decrypt, encrypt
 from app.core.redis import get_redis
 from app.db.models import Connection, ConnectionStatus, Provider
-from app.db.session import SessionLocal
+from app.db.session import SessionLocal, SingleStatementSession
 from app.services.oauth_state import pop_state, save_state
 
 log = structlog.get_logger()
@@ -440,7 +440,7 @@ async def _refresh_grant(provider: Provider, refresh_token: str) -> TokenGrant:
 
 
 async def _load(user_id: uuid.UUID, provider: Provider) -> Connection | None:
-    async with SessionLocal() as session:
+    async with SingleStatementSession() as session:  # one read: one round trip
         return (
             await session.execute(
                 select(Connection).where(Connection.user_id == user_id, Connection.provider == provider)
@@ -544,6 +544,10 @@ async def get_valid_access_token(user_id: uuid.UUID, provider: Provider) -> str:
     conn = await _load(user_id, provider)
     if conn is None:
         raise NotConnected
+    return await _usable_token(conn)
+
+
+async def _usable_token(conn: Connection) -> str:
     if conn.status not in _TOKEN_USABLE:
         raise NeedsReconnect
     if not _is_expiring(conn):
@@ -597,11 +601,7 @@ async def choose_jira_site(user_id: uuid.UUID, site_id: str) -> Connection:
     return row
 
 
-async def jira_site(user_id: uuid.UUID) -> JiraSite:
-    """The site to search. Raises NotConnected, NeedsReconnect or NeedsSiteChoice."""
-    conn = await _load(user_id, Provider.JIRA)
-    if conn is None:
-        raise NotConnected
+def _site_of(conn: Connection) -> JiraSite:
     if conn.status == ConnectionStatus.NEEDS_RECONNECT:
         raise NeedsReconnect
     if conn.status == ConnectionStatus.NEEDS_SITE or not (conn.site_id and conn.site_url):
@@ -609,11 +609,28 @@ async def jira_site(user_id: uuid.UUID) -> JiraSite:
     return JiraSite(id=conn.site_id, url=conn.site_url, name=conn.site_name or conn.site_url)
 
 
+async def jira_site(user_id: uuid.UUID) -> JiraSite:
+    """The site to search. Raises NotConnected, NeedsReconnect or NeedsSiteChoice."""
+    conn = await _load(user_id, Provider.JIRA)
+    if conn is None:
+        raise NotConnected
+    return _site_of(conn)
+
+
+async def jira_site_and_token(user_id: uuid.UUID) -> tuple[JiraSite, str]:
+    """jira_site() and get_valid_access_token() from one load of the connection."""
+    conn = await _load(user_id, Provider.JIRA)
+    if conn is None:
+        raise NotConnected
+    site = _site_of(conn)
+    return site, await _usable_token(conn)
+
+
 # ---------- listing and disconnecting ----------
 
 
 async def list_connections(user_id: uuid.UUID) -> list[Connection]:
-    async with SessionLocal() as session:
+    async with SingleStatementSession() as session:
         rows = await session.execute(
             select(Connection).where(Connection.user_id == user_id).order_by(Connection.created_at)
         )

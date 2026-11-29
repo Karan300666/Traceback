@@ -21,7 +21,7 @@ from app.services.connections import (
     NotConnected,
     TokenRefreshFailed,
     get_valid_access_token,
-    jira_site,
+    jira_site_and_token,
     refresh_after_unauthorized,
 )
 from app.services.embeddings import embed_document, embed_query
@@ -76,8 +76,7 @@ async def fetch_source(payload: dict[str, Any]) -> dict[str, Any]:
                 items = await search_notion(step, token)
         elif step.source == Source.JIRA:
             user_id = uuid.UUID(payload["user_id"])
-            site = await jira_site(user_id)
-            token = await get_valid_access_token(user_id, Provider.JIRA)
+            site, token = await jira_site_and_token(user_id)
             try:
                 items = await search_jira(step, token, site)
             except httpx.HTTPStatusError as exc:
