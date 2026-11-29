@@ -21,8 +21,23 @@ class PlanError(ValueError):
     pass
 
 
+def usable(step: SearchStep) -> bool:
+    """Whether the source's search tool can run this step.
+
+    Jira always can: status, person and time range are filters, and with nothing else it
+    searches recently updated issues ("Which issues are in progress?" has no keywords).
+    Gmail needs keywords or a person; Notion searches titles, so it needs keywords.
+    """
+    has_keywords = any(k.strip() for k in step.keywords)
+    if step.source == Source.JIRA:
+        return True
+    if step.source == Source.GMAIL:
+        return has_keywords or bool(step.person and step.person.strip())
+    return has_keywords
+
+
 def validate_plan(plan: RetrievalPlan, connected: set[Source]) -> RetrievalPlan:
-    steps = [s for s in plan.steps if s.source in connected and s.keywords][:MAX_STEPS]
+    steps = [s for s in plan.steps if s.source in connected and usable(s)][:MAX_STEPS]
     memory_query = plan.memory_query.strip() if plan.memory_query else None
     wants_memory = plan.route in (Route.MEMORY, Route.BOTH)
     wants_external = plan.route in (Route.EXTERNAL, Route.BOTH)

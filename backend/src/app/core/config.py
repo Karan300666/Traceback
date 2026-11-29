@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr
     openai_model_fast: str = "gpt-5.4-mini-2026-03-17"
     openai_model_answer: str = "gpt-5.4-2026-03-05"
+    # The planner on its own setting, so it can move to a faster model without the other
+    # FAST-tier calls (it uses openai_reasoning_effort_fast).
+    openai_model_planner: str = "gpt-5.4-mini-2026-03-17"
     # Both models accept none (default), low, medium, high, xhigh.
     openai_reasoning_effort_fast: str = "none"
     openai_reasoning_effort_answer: str = "low"

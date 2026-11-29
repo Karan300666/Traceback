@@ -20,7 +20,8 @@ from app.core.turn_trace import add_llm_usage
 
 T = TypeVar("T", bound=BaseModel)
 # small_talk: the answer to a greeting or thanks; the fast model with no reasoning.
-Tier = Literal["fast", "answer", "small_talk"]
+# planner: OPENAI_MODEL_PLANNER at the fast tier's effort (chosen by schema: RetrievalPlan).
+Tier = Literal["fast", "answer", "small_talk", "planner"]
 SMALL_TALK_EFFORT = "none"
 
 
@@ -133,7 +134,13 @@ async def _call(
     model: str | None = None,
 ) -> Response:
     settings = get_settings()
-    model = model or (settings.openai_model_answer if tier == "answer" else settings.openai_model_fast)
+    if model is None:
+        if tier == "answer":
+            model = settings.openai_model_answer
+        elif tier == "planner":
+            model = settings.openai_model_planner
+        else:
+            model = settings.openai_model_fast
     if tier == "answer":
         effort = settings.openai_reasoning_effort_answer
     elif tier == "small_talk":
@@ -202,7 +209,8 @@ async def generate(prompt: str, system: str | None = None, *, tier: Tier = "fast
 
 async def generate_structured(prompt: str, schema: type[T], system: str | None = None) -> T:
     call = _STRUCTURED_CALLS.get(schema.__name__, _OTHER_STRUCTURED)
-    response = await _call(call, "fast", prompt, system, schema=schema)
+    tier: Tier = "planner" if call.name == "planner" else "fast"
+    response = await _call(call, tier, prompt, system, schema=schema)
     parsed = getattr(response, "output_parsed", None)
     if not isinstance(parsed, schema):
         raise LLMOutputError("Model returned no structured output")

@@ -37,7 +37,8 @@ All model calls go through `backend/src/app/services/llm.py` (Responses API: `re
 | Variable | Default | Purpose |
 |---|---|---|
 | `OPENAI_API_KEY` | **required, secret** | The app does not start without it. |
-| `OPENAI_MODEL_FAST` | `gpt-5.4-mini-2026-03-17` | Planner, citation judge, memory extraction and conflicts, summaries. |
+| `OPENAI_MODEL_FAST` | `gpt-5.4-mini-2026-03-17` | Citation judge, memory extraction and conflicts, summaries, small-talk answers. |
+| `OPENAI_MODEL_PLANNER` | `gpt-5.4-mini-2026-03-17` | The planner (chosen by its schema, `RetrievalPlan`), at `OPENAI_REASONING_EFFORT_FAST`. |
 | `OPENAI_MODEL_ANSWER` | `gpt-5.4-2026-03-05` | The answer (`tier="answer"`, passed only by `generate_answer`). |
 | `OPENAI_REASONING_EFFORT_FAST` / `_ANSWER` | `none` / `low` | Both models accept none, low, medium, high, xhigh. |
 

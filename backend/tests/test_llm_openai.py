@@ -10,6 +10,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from app.agent import citations
+from app.agent.citations import JudgeResult
 from app.agent.nodes import planner
 from app.agent.plan import RetrievalPlan, Route, Source
 from app.core.config import get_settings
@@ -118,10 +119,24 @@ async def test_structured_call_type_comes_from_the_schema(fake: FakeClient) -> N
     assert kind == "parse"
     assert plan.route == Route.NO_RETRIEVAL
     assert sent["text_format"] is RetrievalPlan
-    assert sent["model"] == get_settings().openai_model_fast
+    assert sent["model"] == get_settings().openai_model_planner
     assert sent["prompt_cache_key"] == "traceback-planner"
     assert sent["max_output_tokens"] == 1200
     assert "temperature" not in sent
+
+
+async def test_planner_model_is_its_own_setting(fake: FakeClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "openai_model_planner", "planner-model")
+    fake.response = _response(parsed=_plan())
+    await llm.generate_structured("q", RetrievalPlan, system="s")
+    fake.response = _response(parsed=JudgeResult(verdicts=[]))
+    await llm.generate_structured("q", JudgeResult, system="s")
+
+    (_, planner_call), (_, judge_call) = fake.calls
+    assert planner_call["model"] == "planner-model"
+    assert planner_call["reasoning"] == {"effort": settings.openai_reasoning_effort_fast}
+    assert judge_call["model"] == settings.openai_model_fast  # other FAST calls are unchanged
 
 
 # ---------- errors are raised (as ValueError) ----------
