@@ -97,6 +97,10 @@ class ChatTurn:
             }
         )
 
+    def first_token_sent(self) -> None:
+        """The first piece of the answer went out (streamed turns only)."""
+        self._span.set_attribute("time_to_first_token_ms", self._elapsed_ms())
+
     def answer_sent(self, evidence_count: int, memory_count: int) -> None:
         self.outcome = "answered"
         self._span.set_attributes(

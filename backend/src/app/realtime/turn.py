@@ -1,4 +1,5 @@
 import asyncio
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -19,6 +20,7 @@ log = structlog.get_logger()
 
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
 _KEEP = ("plan", "answer", "citation_check", "sources", "ranked", "memories")
+DELTA_INTERVAL = 0.04  # seconds between answer_delta events while the answer streams
 
 
 @dataclass(frozen=True)
@@ -64,16 +66,24 @@ def _plan_event(turn_id: str, plan: RetrievalPlan) -> dict[str, Any]:
 
 
 async def run_graph(
-    graph_input: dict[str, Any], on_plan: Callable[[RetrievalPlan, str], Awaitable[None]]
+    graph_input: dict[str, Any],
+    on_plan: Callable[[RetrievalPlan, str], Awaitable[None]],
+    on_delta: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """Run the agent within the turn time limit. on_plan is called as soon as the plan exists,
-    with who made it: "planner", or the router's method ("rule", "semantic").
+    with who made it: "planner", or the router's method ("rule", "semantic"); on_delta with
+    each piece of the answer while the model writes it.
     Returns the final values of _KEEP. Shared by the WebSocket turn and the HTTP /chat route."""
     result: dict[str, Any] = {}
     try:
         async with asyncio.timeout(get_settings().turn_timeout_seconds):
-            async for chunk in graph.astream(graph_input, stream_mode="updates"):
-                for node, update in _updates(chunk):
+            async for chunk in graph.astream(graph_input, stream_mode=["updates", "custom"]):
+                mode, data = chunk if isinstance(chunk, tuple) else ("updates", chunk)
+                if mode == "custom":
+                    if on_delta is not None and isinstance(data, dict) and data.get("answer_delta"):
+                        await on_delta(str(data["answer_delta"]))
+                    continue
+                for node, update in _updates(data):
                     if not isinstance(update, dict):
                         continue
                     for key in _KEEP:
@@ -85,6 +95,35 @@ async def run_graph(
         log.error("turn_timed_out")  # the caller handles it like any failed run
         raise
     return result
+
+
+class DeltaSender:
+    """Sends the answer text as answer_delta events while the model writes it.
+
+    The first piece goes out at once (time to first token); later pieces are combined and sent
+    at most every DELTA_INTERVAL seconds, so a long answer is not hundreds of tiny messages.
+    flush() sends the rest; it is called before the answer event, which always follows.
+    """
+
+    def __init__(self, turn_id: str, emit: Emit, turn: turn_trace.ChatTurn) -> None:
+        self._turn_id, self._emit, self._turn = turn_id, emit, turn
+        self._pending: list[str] = []
+        self._last_sent: float | None = None
+
+    async def add(self, text: str) -> None:
+        self._pending.append(text)
+        now = time.perf_counter()
+        if self._last_sent is None:
+            self._turn.first_token_sent()
+        if self._last_sent is None or now - self._last_sent >= DELTA_INTERVAL:
+            await self.flush()
+
+    async def flush(self) -> None:
+        if not self._pending:
+            return
+        text, self._pending = "".join(self._pending), []
+        self._last_sent = time.perf_counter()
+        await self._emit({"type": "answer_delta", "turn_id": self._turn_id, "text": text})
 
 
 def graph_input_for(
@@ -156,11 +195,13 @@ async def _run_turn(
         )
 
         graph_input = graph_input_for(user_id, item.question, start)
+        deltas = DeltaSender(turn_id, emit, turn)
         async def send_plan(plan: RetrievalPlan, decided_by: str) -> None:
             await emit(_plan_event(turn_id, plan))
             turn.plan_sent(plan.route.value, [s.source.value for s in plan.steps], decided_by)
 
-        result = await run_graph(graph_input, send_plan)
+        result = await run_graph(graph_input, send_plan, deltas.add)
+        await deltas.flush()
 
         answer: str = result["answer"]
         meta = TurnMetadata.build(

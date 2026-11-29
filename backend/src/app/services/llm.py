@@ -6,6 +6,7 @@ recorded: Logfire's OpenAI integration always records them, so it is not used.
 """
 
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Literal, TypeVar
@@ -125,14 +126,7 @@ def _check(response: Response) -> None:
         raise LLMOutputError("Model refused the request")
 
 
-async def _call(
-    call: CallType,
-    tier: Tier,
-    prompt: str,
-    system: str | None,
-    schema: type[BaseModel] | None = None,
-    model: str | None = None,
-) -> Response:
+def _model_and_effort(tier: Tier, model: str | None) -> tuple[str, str]:
     settings = get_settings()
     if model is None:
         if tier == "answer":
@@ -147,6 +141,10 @@ async def _call(
         effort = SMALL_TALK_EFFORT
     else:
         effort = settings.openai_reasoning_effort_fast
+    return model, effort
+
+
+def _request(call: CallType, model: str, effort: str, prompt: str, system: str | None) -> dict[str, Any]:
     request: dict[str, Any] = {
         "model": model,
         # Static system prompt first (instructions), variable content after (input),
@@ -160,47 +158,107 @@ async def _call(
     }
     if system:
         request["instructions"] = system
+    return request
 
-    with logfire.span(
+
+def _record(
+    span: logfire.LogfireSpan, call: CallType, model: str, response: Response, started: float
+) -> None:
+    """Usage, cost and latency on the span, the chat_turn totals and the token metric."""
+    usage = usage_of(response)
+    attributes: dict[str, Any] = {
+        "response_id": response.id,
+        "status": response.status,
+        "input_tokens": usage.input_tokens,
+        "cached_input_tokens": usage.cached_input_tokens,
+        "output_tokens": usage.output_tokens,
+        "reasoning_tokens": usage.reasoning_tokens,
+        "latency_ms": round((time.perf_counter() - started) * 1000),
+    }
+    cost = estimate_cost(response.model or model, usage)
+    if cost is not None:  # unknown model: leave it out rather than record a non-number
+        attributes["estimated_cost_usd"] = round(cost, 8)
+    span.set_attributes(attributes)
+    add_llm_usage(usage.input_tokens, usage.output_tokens, usage.reasoning_tokens, cost)  # chat_turn totals
+    labels = {"call_type": call.name, "model": model}
+    _tokens.add(usage.input_tokens - usage.cached_input_tokens, {**labels, "kind": "input"})
+    _tokens.add(usage.cached_input_tokens, {**labels, "kind": "cached_input"})
+    _tokens.add(usage.output_tokens - usage.reasoning_tokens, {**labels, "kind": "output"})
+    _tokens.add(usage.reasoning_tokens, {**labels, "kind": "reasoning"})
+
+
+def _span(call: CallType, model: str, tier: Tier, effort: str, *, structured: bool, streamed: bool) -> Any:
+    return logfire.span(
         "openai {call_type} {model}",
         call_type=call.name,
         model=model,
         tier=tier,
         reasoning_effort=effort,
         max_output_tokens=call.max_output_tokens,
-        structured=schema is not None,
-    ) as span:
+        structured=structured,
+        streamed=streamed,
+    )
+
+
+async def _call(
+    call: CallType,
+    tier: Tier,
+    prompt: str,
+    system: str | None,
+    schema: type[BaseModel] | None = None,
+    model: str | None = None,
+) -> Response:
+    model, effort = _model_and_effort(tier, model)
+    request = _request(call, model, effort, prompt, system)
+    with _span(call, model, tier, effort, structured=schema is not None, streamed=False) as span:
         started = time.perf_counter()
         if schema is not None:
             response: Response = await _client().responses.parse(text_format=schema, **request)
         else:
             response = await _client().responses.create(**request)
-        usage = usage_of(response)
-        attributes: dict[str, Any] = {
-            "response_id": response.id,
-            "status": response.status,
-            "input_tokens": usage.input_tokens,
-            "cached_input_tokens": usage.cached_input_tokens,
-            "output_tokens": usage.output_tokens,
-            "reasoning_tokens": usage.reasoning_tokens,
-            "latency_ms": round((time.perf_counter() - started) * 1000),
-        }
-        cost = estimate_cost(response.model or model, usage)
-        if cost is not None:  # unknown model: leave it out rather than record a non-number
-            attributes["estimated_cost_usd"] = round(cost, 8)
-        span.set_attributes(attributes)
-        add_llm_usage(usage.input_tokens, usage.output_tokens, usage.reasoning_tokens, cost)  # chat_turn totals
-        labels = {"call_type": call.name, "model": model}
-        _tokens.add(usage.input_tokens - usage.cached_input_tokens, {**labels, "kind": "input"})
-        _tokens.add(usage.cached_input_tokens, {**labels, "kind": "cached_input"})
-        _tokens.add(usage.output_tokens - usage.reasoning_tokens, {**labels, "kind": "output"})
-        _tokens.add(usage.reasoning_tokens, {**labels, "kind": "reasoning"})
+        _record(span, call, model, response, started)
         _check(response)
         return response
 
 
-async def generate(prompt: str, system: str | None = None, *, tier: Tier = "fast") -> str:
-    response = await _call(_TEXT_CALLS[tier], tier, prompt, system)
+OnDelta = Callable[[str], Awaitable[None]]
+
+
+async def _call_streaming(call: CallType, tier: Tier, prompt: str, system: str | None, on_delta: OnDelta) -> Response:
+    """Like _call, but passes each piece of answer text to on_delta as it arrives.
+
+    Refusals and incomplete answers still raise after the stream ends (the caller then
+    reports a failed turn, and the client drops the partial text). A refusal's own text is
+    never passed on: only output_text deltas are.
+    """
+    model, effort = _model_and_effort(tier, None)
+    request = _request(call, model, effort, prompt, system)
+    with _span(call, model, tier, effort, structured=False, streamed=True) as span:
+        started = time.perf_counter()
+        first_token_ms: int | None = None
+        async with _client().responses.stream(**request) as stream:
+            async for event in stream:
+                if event.type == "response.output_text.delta" and event.delta:
+                    if first_token_ms is None:
+                        first_token_ms = round((time.perf_counter() - started) * 1000)
+                    await on_delta(event.delta)
+            response = await stream.get_final_response()
+        if first_token_ms is not None:
+            span.set_attribute("time_to_first_token_ms", first_token_ms)
+        _record(span, call, model, response, started)
+        _check(response)
+        return response
+
+
+async def generate(
+    prompt: str, system: str | None = None, *, tier: Tier = "fast", on_delta: OnDelta | None = None
+) -> str:
+    """The model's text. With on_delta, the answer is streamed and each piece passed to it."""
+    call = _TEXT_CALLS[tier]
+    if on_delta is None:
+        response = await _call(call, tier, prompt, system)
+    else:
+        response = await _call_streaming(call, tier, prompt, system, on_delta)
     text = response.output_text.strip()
     if not text:
         raise LLMOutputError("Model returned no text")

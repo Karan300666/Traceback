@@ -40,10 +40,32 @@ def _response(text: str = "ok", parsed: Any = None, status: str = "completed", r
     )
 
 
+class FakeStream:
+    """responses.stream(): text deltas (plus an event that is not text), then the final response."""
+
+    def __init__(self, pieces: list[str], final: SimpleNamespace) -> None:
+        self.pieces, self.final = pieces, final
+
+    async def __aenter__(self) -> "FakeStream":  # noqa: PYI034
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+    async def __aiter__(self) -> Any:
+        yield SimpleNamespace(type="response.created")
+        for piece in self.pieces:
+            yield SimpleNamespace(type="response.output_text.delta", delta=piece)
+
+    async def get_final_response(self) -> SimpleNamespace:
+        return self.final
+
+
 class FakeClient:
     def __init__(self, response: SimpleNamespace | None = None, vector_size: int = EMBEDDING_DIMENSIONS) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.response = response or _response()
+        self.stream_pieces: list[str] = ["o", "k"]
         self.vector_size = vector_size
         outer = self
 
@@ -55,6 +77,10 @@ class FakeClient:
             async def parse(self, **kwargs: Any) -> SimpleNamespace:
                 outer.calls.append(("parse", kwargs))
                 return outer.response
+
+            def stream(self, **kwargs: Any) -> "FakeStream":
+                outer.calls.append(("stream", kwargs))
+                return FakeStream(outer.stream_pieces, outer.response)
 
         class Embeddings:
             async def create(self, **kwargs: Any) -> SimpleNamespace:
@@ -236,3 +262,55 @@ async def test_spans_record_usage_but_never_text(fake: FakeClient) -> None:
           "events": [str(e.attributes) for e in s.events]} for s in exporter.get_finished_spans()]
     )
     assert MARKER not in everything
+
+
+# ---------- streaming ----------
+
+
+async def test_streamed_answer_passes_each_piece_and_returns_the_full_text(fake: FakeClient) -> None:
+    fake.response = _response(text="Project X launches Friday.")
+    fake.stream_pieces = ["Project X ", "launches ", "Friday."]
+    pieces: list[str] = []
+
+    async def on_delta(text: str) -> None:
+        pieces.append(text)
+
+    answer = await llm.generate("q", system="s", tier="answer", on_delta=on_delta)
+
+    assert pieces == ["Project X ", "launches ", "Friday."]
+    assert answer == "Project X launches Friday."
+    kind, sent = fake.calls[0]
+    assert kind == "stream"
+    assert sent["model"] == get_settings().openai_model_answer and "temperature" not in sent
+
+
+async def test_streamed_refusal_or_cut_off_answer_still_raises(fake: FakeClient) -> None:
+    async def ignore(text: str) -> None:
+        pass
+
+    fake.response = _response(status="incomplete", incomplete_reason="max_output_tokens")
+    with pytest.raises(llm.LLMOutputError, match="max_output_tokens"):
+        await llm.generate("q", tier="answer", on_delta=ignore)
+    fake.response = _response(refusal=True)
+    with pytest.raises(llm.LLMOutputError, match="refused"):
+        await llm.generate("q", tier="answer", on_delta=ignore)
+
+
+async def test_streamed_call_records_usage_and_first_token_time_but_no_text(fake: FakeClient) -> None:
+    exporter = InMemorySpanExporter()
+    trace.get_tracer_provider().add_span_processor(SimpleSpanProcessor(exporter))  # type: ignore[attr-defined]
+    fake.response = _response(text=f"answer {MARKER}")
+    fake.response.model = "gpt-5.4-2026-03-05"
+    fake.stream_pieces = ["answer ", MARKER]
+
+    async def ignore(text: str) -> None:
+        pass
+
+    await llm.generate(f"question {MARKER}", system="s", tier="answer", on_delta=ignore)
+
+    (span,) = [s for s in exporter.get_finished_spans() if s.name.startswith("openai")]
+    attrs = dict(span.attributes or {})
+    assert attrs["streamed"] is True
+    assert attrs["input_tokens"] == 120 and float(attrs["estimated_cost_usd"]) > 0  # type: ignore[arg-type]
+    assert 0 <= int(attrs["time_to_first_token_ms"]) <= int(attrs["latency_ms"])  # type: ignore[arg-type]
+    assert MARKER not in json.dumps({k: str(v) for k, v in attrs.items()})

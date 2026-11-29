@@ -183,3 +183,92 @@ async def test_background_job_is_a_separate_trace(capfire: CaptureLogfire) -> No
     assert job.parent is None
     assert job.context.trace_id != chat_turn.context.trace_id
     assert (job.attributes or {})["conversation_id"] == "c1"
+
+
+class StreamingGraph:
+    """Plans, then streams the answer in pieces (custom events), like the real agent."""
+
+    def __init__(self, pieces: list[str], fail_after: int | None = None) -> None:
+        self.pieces, self.fail_after = pieces, fail_after
+
+    async def astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        assert kwargs.get("stream_mode") == ["updates", "custom"]
+        yield ("updates", {"route_question": {"plan": PLAN, "plan_source": "planner"}})
+        for i, piece in enumerate(self.pieces):
+            if self.fail_after is not None and i == self.fail_after:
+                raise RuntimeError("model stopped")
+            yield ("custom", {"answer_delta": piece})
+        yield ("updates", {"generate_answer": {"answer": "".join(self.pieces)}})
+        yield ("updates", {"check_citations": {"citation_check": AnswerCheck(checked=True, sentences=[])}})
+
+
+async def test_streamed_answer_events_come_before_the_answer_and_add_up_to_it(
+    make_user: MakeUser, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+) -> None:
+    user = await make_user()
+    pieces = ["Project ", "Zephyr ", "launches ", "on 3 March."]
+    monkeypatch.setattr(turn, "graph", StreamingGraph(pieces))
+    monkeypatch.setattr(turn, "DELTA_INTERVAL", 0.0)  # send every piece
+
+    async def no_followups(*args: Any) -> None:
+        pass
+
+    monkeypatch.setattr(turn, "enqueue_turn_followups", no_followups)
+    events: list[dict[str, Any]] = []
+
+    async def emit(event: dict[str, Any]) -> None:
+        events.append(event)
+
+    await run_turn(user, QueuedAsk(turn_id="t6", question=QUESTION, conversation_id=None), emit)
+
+    types = [e["type"] for e in events]
+    assert types == ["started", "plan", "answer_delta", "answer_delta", "answer_delta", "answer_delta", "answer", "done"]
+    assert "".join(e["text"] for e in events if e["type"] == "answer_delta") == ANSWER
+    assert all(e["turn_id"] == "t6" for e in events)
+    answer = next(e for e in events if e["type"] == "answer")
+    assert answer["answer"] == ANSWER  # the full answer event is unchanged
+
+    (chat_turn,) = _spans(capfire, "chat_turn")
+    attrs = dict(chat_turn.attributes or {})
+    assert 0 <= int(attrs["time_to_first_token_ms"]) <= int(attrs["time_to_answer_ms"])  # type: ignore[arg-type]
+    assert "Zephyr" not in _all_attribute_text(capfire)
+
+
+async def test_answer_pieces_are_combined_between_sends(
+    make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = await make_user()
+    monkeypatch.setattr(turn, "graph", StreamingGraph(["a", "b", "c", "d"]))
+    monkeypatch.setattr(turn, "DELTA_INTERVAL", 60.0)  # nothing but the first piece goes out early
+
+    async def no_followups(*args: Any) -> None:
+        pass
+
+    monkeypatch.setattr(turn, "enqueue_turn_followups", no_followups)
+    events: list[dict[str, Any]] = []
+
+    async def emit(event: dict[str, Any]) -> None:
+        events.append(event)
+
+    await run_turn(user, QueuedAsk(turn_id="t7", question=QUESTION, conversation_id=None), emit)
+
+    deltas = [e["text"] for e in events if e["type"] == "answer_delta"]
+    assert deltas == ["a", "bcd"]  # the first at once, the rest flushed before "answer"
+    assert [e["type"] for e in events][-2:] == ["answer", "done"]
+
+
+async def test_failure_after_streaming_started_sends_an_error_and_no_answer(
+    make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = await make_user()
+    monkeypatch.setattr(turn, "graph", StreamingGraph(["Project ", "Zephyr ", "launches"], fail_after=2))
+    monkeypatch.setattr(turn, "DELTA_INTERVAL", 0.0)
+    events: list[dict[str, Any]] = []
+
+    async def emit(event: dict[str, Any]) -> None:
+        events.append(event)
+
+    await run_turn(user, QueuedAsk(turn_id="t8", question=QUESTION, conversation_id=None), emit)
+
+    assert [e["type"] for e in events] == ["started", "plan", "answer_delta", "answer_delta", "error"]
+    assert events[-1]["code"] == "run_failed"  # the client drops the partial text

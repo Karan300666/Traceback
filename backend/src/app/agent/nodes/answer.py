@@ -1,6 +1,8 @@
 from pathlib import Path
 from typing import Any
 
+from langgraph.config import get_stream_writer
+
 from app.agent.evidence import format_evidence
 from app.agent.router import RouteLabel
 from app.agent.state import AgentState
@@ -32,8 +34,20 @@ def build_answer_prompt(state: AgentState) -> str:
 async def generate_answer(state: AgentState) -> dict[str, Any]:
     decision = state.get("route_decision")
     small_talk = decision is not None and decision.label == RouteLabel.SMALL_TALK
+    try:
+        write = get_stream_writer()  # a no-op unless the caller streams "custom" events
+    except RuntimeError:  # called outside a graph run
+        write = None
+
+    async def on_delta(text: str) -> None:
+        if write is not None:
+            write({"answer_delta": text})
+
     answer = await llm.generate(
-        build_answer_prompt(state), system=SYSTEM_PROMPT, tier="small_talk" if small_talk else "answer"
+        build_answer_prompt(state),
+        system=SYSTEM_PROMPT,
+        tier="small_talk" if small_talk else "answer",
+        on_delta=on_delta,
     )
     return {"answer": answer}
 

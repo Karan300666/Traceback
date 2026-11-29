@@ -123,8 +123,12 @@ class FakeLLM:
         self.structured: list[str] = []
         self.plan = RetrievalPlan(reasoning="General.", route=Route.NO_RETRIEVAL, memory_query=None, steps=[])
 
-    async def generate(self, prompt: str, system: str | None = None, *, tier: str = "fast") -> str:
+    async def generate(self, prompt: str, system: str | None = None, *, tier: str = "fast",
+                       on_delta: Any = None) -> str:
         self.tiers.append(tier)
+        if on_delta is not None:
+            await on_delta("Hello! ")
+            await on_delta("How can I help?")
         return "Hello! How can I help?"
 
     async def generate_structured(self, prompt: str, schema: type[Any], system: str | None = None) -> Any:
