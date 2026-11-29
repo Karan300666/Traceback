@@ -4,6 +4,7 @@ import time
 
 import logfire
 
+from app.core.turn_trace import add_embedding_tokens
 from app.db.models import EMBEDDING_DIMENSIONS
 from app.services.llm import _client
 
@@ -33,6 +34,7 @@ async def _embed(text: str, kind: str) -> list[float]:
             }
         )
         _tokens.add(tokens, {"model": EMBEDDING_MODEL, "kind": kind})
+        add_embedding_tokens(tokens)  # chat_turn totals
         if not response.data or len(response.data[0].embedding) != EMBEDDING_DIMENSIONS:
             raise ValueError("Embedding response was empty or had the wrong size")
         return list(response.data[0].embedding)

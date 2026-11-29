@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, ValidationError
 from redis.exceptions import RedisError
 
 from app.api.deps import get_current_user_id
-from app.core import ratelimit
+from app.core import ratelimit, turn_trace
 from app.core.config import get_settings
 from app.realtime.session import UserSession, attach, detach
 from app.realtime.turn import QueuedAsk
@@ -58,6 +58,7 @@ async def _safe_close(websocket: WebSocket, code: int) -> None:
 
 
 async def _enqueue(session: UserSession, ask: AskMessage) -> None:
+    received_at = turn_trace.now()  # the reply time starts here, before the rate-limit check
     turn_id = uuid.uuid4().hex
     # One question at a time per user: reject, do not queue, while another is running.
     if session.busy:
@@ -71,6 +72,7 @@ async def _enqueue(session: UserSession, ask: AskMessage) -> None:
         )
     except HTTPException as exc:
         retry_after = int((exc.headers or {}).get("Retry-After", "1"))
+        turn_trace.record_rate_limited(turn_id, "websocket", new_trace=True)
         await session.emit(
             {
                 "type": "error",
@@ -82,7 +84,12 @@ async def _enqueue(session: UserSession, ask: AskMessage) -> None:
         return
 
     started = session.submit(
-        QueuedAsk(turn_id=turn_id, question=ask.question, conversation_id=ask.conversation_id)
+        QueuedAsk(
+            turn_id=turn_id,
+            question=ask.question,
+            conversation_id=ask.conversation_id,
+            received_at=received_at,
+        )
     )
     if not started:  # another question started while the rate limit was checked
         await session.emit({"type": "error", "turn_id": turn_id, "code": "busy"})

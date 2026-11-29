@@ -1,16 +1,13 @@
 import type { ReadableSpan, SpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { OTLPHttpProtoTraceExporter, registerOTel } from "@vercel/otel";
 
+import { logfireBaseUrl } from "@/lib/logfire-endpoint";
+
 /**
  * Sends the Next.js server's traces (page renders, server actions, the proxy, fetches to the
  * backend) to Pydantic Logfire. Off unless LOGFIRE_TOKEN is set. Server only: the token
  * never reaches the browser.
  */
-
-const LOGFIRE_REGIONS: Record<string, string> = {
-    us: "https://logfire-us.pydantic.dev",
-    eu: "https://logfire-eu.pydantic.dev",
-};
 
 /**
  * Password-reset, email-verification and OAuth callback URLs carry secrets in the query
@@ -41,8 +38,7 @@ export function register() {
     const token = process.env.LOGFIRE_TOKEN;
     if (!token) return; // tracing off until a token is configured
 
-    const region = /^pylf_v\d+_([a-z]+)_/.exec(token)?.[1] ?? "us";
-    const base = LOGFIRE_REGIONS[region] ?? LOGFIRE_REGIONS.us;
+    const base = logfireBaseUrl(token);
     const apiUrl = process.env.API_URL?.replace(/\/$/, "");
 
     registerOTel({

@@ -38,15 +38,27 @@ def _summary(update: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def traced(name: str, node: Node) -> Node:
-    """Wrap a graph node in a span. Keeps the signature, which LangGraph inspects."""
+def source_of(payload: Any) -> dict[str, Any]:
+    """fetch_source runs once per planned source: name the source on its span."""
+    step = payload.get("step") if isinstance(payload, dict) else None
+    source = getattr(getattr(step, "source", None), "value", None)
+    return {"source": source} if source else {}
+
+
+def traced(name: str, node: Node, attrs_from_input: Callable[[Any], dict[str, Any]] | None = None) -> Node:
+    """Wrap a graph node in a span named after the node (load_context, planner, ...), a child
+    of chat_turn. Keeps the signature, which LangGraph inspects."""
 
     @functools.wraps(node)
     async def wrapper(payload: Any) -> dict[str, Any]:
-        with logfire.span("agent {node}", node=name) as span:
+        attrs = {"node": name, **(attrs_from_input(payload) if attrs_from_input else {})}
+        with logfire.span(name, _span_name=name, **attrs) as span:
             update = await node(payload)
             if isinstance(update, dict):
-                span.set_attributes(_summary(update))
+                summary = _summary(update)
+                if name == "fetch_source":
+                    summary["result_count"] = len(update.get("evidence", []))
+                span.set_attributes(summary)
             return update
 
     return wrapper

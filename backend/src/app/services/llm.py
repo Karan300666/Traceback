@@ -16,6 +16,7 @@ from openai.types.responses import Response
 from pydantic import BaseModel
 
 from app.core.config import get_settings
+from app.core.turn_trace import add_llm_usage
 
 T = TypeVar("T", bound=BaseModel)
 Tier = Literal["fast", "answer"]
@@ -173,6 +174,7 @@ async def _call(
         if cost is not None:  # unknown model: leave it out rather than record a non-number
             attributes["estimated_cost_usd"] = round(cost, 8)
         span.set_attributes(attributes)
+        add_llm_usage(usage.input_tokens, usage.output_tokens, usage.reasoning_tokens)  # chat_turn totals
         labels = {"call_type": call.name, "model": model}
         _tokens.add(usage.input_tokens - usage.cached_input_tokens, {**labels, "kind": "input"})
         _tokens.add(usage.cached_input_tokens, {**labels, "kind": "cached_input"})

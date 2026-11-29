@@ -25,7 +25,8 @@ citations and long-term memory.
 | `AUTH_SECRET` | **yes** | Verifies access-token JWTs in the proxy and server components. Server only. |
 | `GOOGLE_SIGNIN_CLIENT_ID`, `GOOGLE_SIGNIN_REDIRECT_URI` | no | Google sign-in. |
 | `NEXT_PUBLIC_WS_URL` | no | Chat WebSocket URL the browser connects to, e.g. `ws://localhost:8000/ws/chat` (`wss://` in production). |
-| `LOGFIRE_TOKEN` | **yes** | Pydantic Logfire write token. Optional: without it the Next.js server sends no traces. Server only (`src/instrumentation.ts`). |
+| `LOGFIRE_TOKEN` | **yes** | Pydantic Logfire write token. Optional: without it the Next.js server sends no traces. Server only (`src/instrumentation.ts`, and the `/telemetry/v1/traces` route that forwards browser traces). |
+| `NEXT_PUBLIC_LOGFIRE_BROWSER` | no | `on` enables browser tracing (`src/instrumentation-client.ts`): only the `chat_reply_client` span. Off when unset. |
 
 `NEXT_PUBLIC_*` values are inlined into the browser bundle at build time: never put a secret in one, and rebuild after changing it.
 
@@ -72,6 +73,8 @@ Setup lives in `backend/src/app/core/observability.py` and `frontend/src/instrum
 - OpenAI calls are traced by manual spans in `llm.py` / `embeddings.py` (call type, model, effort, tokens incl. cached and reasoning, estimated cost, latency, errors) plus the `openai.tokens` metric per call type. Do not use `logfire.instrument_openai()`: it always records prompts and responses and cannot be told not to.
 - FastAPI request arguments are not recorded (only validation error locations); SQL is recorded without parameter values; Redis without values; HTTP without bodies; Next.js URLs without query strings.
 - A tracing integration that fails to start is skipped with a warning; tracing must never stop the app.
+- Reply latency (`backend/src/app/core/turn_trace.py`): one `chat_turn` span per question, from receiving it until the answer is sent (attributes: ids, route, planned sources, evidence count, token totals, `time_to_plan_ms`, `time_to_answer_ms`, `outcome`). WebSocket turns are their own trace, linked to the connection span. Agent steps are child spans named after the node (`agent/tracing.py`). Background jobs always start a new trace (`jobs/tasks.py`). Work that is not part of the reply (the `done` event, job enqueue) goes after the span ends.
+- Browser: `chat_reply_client` (send pressed until the answer event arrives), exported through `/telemetry/v1/traces`, which requires a session, adds the token server-side and passes only that span with `turn_id` and `conversation_id`.
 - Tests force `LOGFIRE_TOKEN=""`, so test runs never send traces.
 
 The backend accepts a WebSocket only when the page's origin equals its `FRONTEND_ORIGIN` exactly (`http://localhost:3000` by default), so open the app at that origin, not `127.0.0.1`.

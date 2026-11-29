@@ -11,7 +11,6 @@ import pytest
 from sqlalchemy import select
 
 from app.api.limits import limit_chat
-from app.api.routes import chat as chat_route
 from app.core.config import get_settings
 from app.db.models import Conversation, Message, MessageRole
 from app.db.session import SessionLocal
@@ -122,7 +121,7 @@ async def test_http_failure_removes_question(
         user, [MessageRole.USER, MessageRole.ASSISTANT]
     )
     sign_in(user)
-    monkeypatch.setattr(chat_route, "graph", FailingGraph())
+    monkeypatch.setattr(turn, "graph", FailingGraph())  # the route runs the agent via turn.run_graph
     app.dependency_overrides[limit_chat] = lambda: None
     try:
         with pytest.raises(RuntimeError, match="agent failed"):

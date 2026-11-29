@@ -13,7 +13,7 @@ from app.agent.nodes.retrieval import (
 )
 from app.agent.plan import Route
 from app.agent.state import AgentState
-from app.agent.tracing import traced
+from app.agent.tracing import source_of, traced
 
 
 def route_after_plan(state: AgentState) -> list[Send] | str:
@@ -40,7 +40,7 @@ def build_graph():  # type: ignore[no-untyped-def]
     builder.add_node("load_context", traced("load_context", load_context))
     builder.add_node("planner", traced("planner", planner_node))
     builder.add_node("memory_search", traced("memory_search", memory_search))
-    builder.add_node("fetch_source", traced("fetch_source", fetch_source))
+    builder.add_node("fetch_source", traced("fetch_source", fetch_source, source_of))
     builder.add_node("merge_evidence", traced("merge_evidence", merge_evidence))
     builder.add_node("rank_results", traced("rank_results", rank_results))
     builder.add_node("generate_answer", traced("generate_answer", generate_answer))

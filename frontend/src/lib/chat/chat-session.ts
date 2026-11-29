@@ -1,6 +1,7 @@
 import type { AskHandle, TurnHandler } from "@/lib/chat/chat-socket";
 import { CHAT_MESSAGES } from "@/lib/messages";
 import { notify } from "@/lib/notify";
+import { nowMs, recordReplyTime } from "@/lib/telemetry/reply-timer";
 import type { ChatMessage, Plan, Source, TurnEvent } from "@/lib/types";
 
 /** Where a question is, from sending until its answer arrives. */
@@ -56,6 +57,8 @@ export class ChatSession {
   private listeners = new Set<() => void>();
   private handles = new Map<string, AskHandle>();
   private plans = new Map<string, Plan>();
+  /** When each question was sent (for chat_reply_client). */
+  private sentAt = new Map<string, number>();
   private disposed = false;
 
   constructor(
@@ -79,6 +82,7 @@ export class ChatSession {
     if (!text || this.disposed || !canSend(this.snapshot)) return false;
 
     const localId = `local-${++localCounter}`;
+    this.sentAt.set(localId, nowMs());
     this.update({
       messages: [...this.snapshot.messages, { id: localId, role: "user", content: text }],
       turns: {
@@ -133,6 +137,8 @@ export class ChatSession {
         return;
       }
       case "answer": {
+        const sentAt = this.sentAt.get(localId);
+        if (sentAt !== undefined) recordReplyTime(sentAt, event.turn_id, event.conversation_id);
         const answer: ChatMessage = {
           id: event.message_id,
           role: "assistant",
@@ -200,6 +206,7 @@ export class ChatSession {
     this.handles.get(localId)?.release();
     this.handles.delete(localId);
     this.plans.delete(localId);
+    this.sentAt.delete(localId);
   }
 
   private removeQuestion(localId: string): void {

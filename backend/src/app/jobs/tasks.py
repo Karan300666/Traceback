@@ -5,6 +5,7 @@ from typing import Any, TypeVar
 
 import logfire
 import procrastinate
+from opentelemetry import context as otel_context
 from procrastinate import builtin_tasks
 
 from app.jobs.queue import queue
@@ -17,15 +18,21 @@ F = TypeVar("F", bound=Callable[..., Awaitable[Any]])
 
 
 def traced_job(fn: F) -> F:
-    """A Logfire span per job run. Only id-like arguments are recorded (never text)."""
+    """A Logfire span per job run, always the root of its own trace: never a child of the
+    chat_turn that enqueued it, so job time never shows up as reply time. Only id-like
+    arguments are recorded (user_id, conversation_id, message ids; never text)."""
 
     @functools.wraps(fn)
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
         ids: dict[str, Any] = {
             k: v for k, v in kwargs.items() if isinstance(v, str | int) and not isinstance(v, bool)
         }
-        with logfire.span("job {job}", job=fn.__name__, **ids):
-            return await fn(*args, **kwargs)
+        token = otel_context.attach(otel_context.Context())  # no parent: a new trace
+        try:
+            with logfire.span("job {job}", job=fn.__name__, **ids):
+                return await fn(*args, **kwargs)
+        finally:
+            otel_context.detach(token)
 
     return wrapper  # type: ignore[return-value]
 
