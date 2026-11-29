@@ -1,0 +1,42 @@
+# Questions for scripts/latency_bench.py. Copy to bench/questions.toml (git-ignored) and
+# replace tool_search with questions that match your own Gmail, Notion and Jira data.
+version = 1
+
+small_talk = [
+  "hi",
+  "hello!",
+  "thanks",
+  "thank you, that helps",
+  "good morning",
+  "hey there",
+  "ok great",
+  "bye",
+  "how are you?",
+  "cheers",
+]
+
+general = [
+  "What is an API?",
+  "Explain the difference between a process and a thread.",
+  "How do I write a polite follow-up email to a client?",
+  "What does OKR stand for?",
+  "Give me three tips for running a shorter standup meeting.",
+  "What is the difference between agile and waterfall?",
+  "How do I convert 3pm PST to CET?",
+  "What is a good structure for a one-page project brief?",
+  "What can you help me with?",
+  "Explain what a pull request is in one paragraph.",
+]
+
+tool_search = [
+  "What are my latest emails about invoices?",
+  "Which Jira issues are in progress?",
+  "Find the Notion page about onboarding.",
+  "Did anyone email me about a meeting this week?",
+  "What Jira tickets were updated in the last 7 days?",
+  "Summarize the most recent project update email.",
+  "What are the open blockers in Jira?",
+  "What does the Notion roadmap page say about next quarter?",
+  "Any emails about deadlines in the last 30 days?",
+  "Which Jira issues are assigned to me?",
+]

@@ -1,0 +1,357 @@
+"""Reply-latency benchmark: real questions through the real turn path, as one existing user.
+
+Each question runs through app.realtime.turn.run_turn (the WebSocket path: DB, agent, real
+Gmail / Notion / Jira calls with the user's stored connections) and records, per question:
+time to first token, time to answer (both from "question received", the clock chat_turn uses),
+route, tokens and estimated cost. The chat_turn spans are sent to Logfire as usual
+(service "latency-bench"), so the numbers can be checked there too.
+
+Safety:
+- The user is looked up by email in the database; no password or token is ever asked for.
+- Every conversation it creates is titled "[bench <run id>] <type> <n>" and its id is written to
+  bench/created_conversations.json before the question runs. Cleanup deletes a conversation only
+  when its id is in that file AND it belongs to the user AND its title has the run's tag, so
+  the user's own conversations are never touched. --cleanup removes leftovers of a crashed run.
+- Follow-up jobs (memory extraction, summaries) are skipped: benchmark questions must not
+  become the user's memories.
+- Nothing prints or saves question or answer text: results hold timings, routes and counts.
+- Refuses to run when ENVIRONMENT is production.
+
+Questions: bench/questions.toml (git-ignored; copy scripts/bench_questions.example.toml).
+Results:   bench/results-<label>-<run id>.json (git-ignored).
+
+Usage (from backend/):
+  uv run python scripts/latency_bench.py --email you@example.com --label baseline
+  uv run python scripts/latency_bench.py --email you@example.com --per-type 5 --types small_talk general
+  uv run python scripts/latency_bench.py --email you@example.com --cleanup
+"""
+
+import argparse
+import asyncio
+import json
+import math
+import os
+import sys
+import time
+import tomllib
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+import structlog
+from sqlalchemy import delete, func, select
+
+from app.core import turn_trace
+from app.core.config import get_settings
+from app.core.observability import setup_observability
+from app.db.models import Conversation, User
+from app.db.session import SessionLocal, engine
+from app.realtime import turn
+from app.services import connections, conversations
+
+BENCH_DIR = Path(__file__).resolve().parent.parent / "bench"
+LEDGER = BENCH_DIR / "created_conversations.json"
+TYPES = ("small_talk", "general", "tool_search")
+
+
+@dataclass
+class Result:
+    type: str
+    index: int
+    outcome: str
+    route: str | None
+    time_to_first_token_ms: int | None
+    time_to_answer_ms: int | None
+    time_to_check_ms: int | None  # final citation marks (check_update), when that event exists
+    time_to_done_ms: int | None
+    input_tokens: int
+    output_tokens: int
+    reasoning_tokens: int
+    embedding_tokens: int
+    llm_calls: int
+    cost_usd: float
+
+
+# ---------- ledger: which conversations this script created ----------
+
+
+def _read_ledger() -> dict[str, list[str]]:
+    try:
+        data = json.loads(LEDGER.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    return {str(k): [str(i) for i in v] for k, v in data.items()}
+
+
+def _write_ledger(ledger: dict[str, list[str]]) -> None:
+    BENCH_DIR.mkdir(exist_ok=True)
+    LEDGER.write_text(json.dumps(ledger, indent=2), encoding="utf-8")
+
+
+def _record(run_tag: str, conversation_id: uuid.UUID) -> None:
+    ledger = _read_ledger()
+    ledger.setdefault(run_tag, []).append(str(conversation_id))
+    _write_ledger(ledger)
+
+
+async def cleanup(user_id: uuid.UUID, only_tag: str | None = None) -> int:
+    """Delete the conversations in the ledger (messages cascade). All three must match: a
+    recorded id, the user, and a title starting with the run's tag."""
+    ledger = _read_ledger()
+    deleted = 0
+    for tag, ids in list(ledger.items()):
+        if only_tag is not None and tag != only_tag:
+            continue
+        async with SessionLocal() as session:
+            result = await session.execute(
+                delete(Conversation).where(
+                    Conversation.id.in_([uuid.UUID(i) for i in ids]),
+                    Conversation.user_id == user_id,
+                    Conversation.title.startswith(tag + " ", autoescape=True),
+                )
+            )
+            await session.commit()
+        deleted += result.rowcount  # type: ignore[attr-defined]
+        del ledger[tag]
+    _write_ledger(ledger)
+    return deleted
+
+
+# ---------- running questions ----------
+
+
+@contextmanager
+def _capture_turn(store: list[turn_trace.ChatTurn]) -> Iterator[None]:
+    """Keep a handle on each chat_turn so its token and cost totals can be read."""
+    original = turn_trace.chat_turn
+
+    @contextmanager
+    def capturing(*args: Any, **kwargs: Any) -> Iterator[turn_trace.ChatTurn]:
+        with original(*args, **kwargs) as chat_turn:
+            store.append(chat_turn)
+            yield chat_turn
+
+    turn_trace.chat_turn = capturing  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        turn_trace.chat_turn = original  # type: ignore[assignment]
+
+
+async def _no_followups(*args: Any, **kwargs: Any) -> None:
+    """Replaces enqueue_turn_followups: no memory extraction or summary for benchmark turns."""
+
+
+async def run_one(user_id: uuid.UUID, run_tag: str, kind: str, index: int, question: str) -> Result:
+    conversation_id = await conversations.create_conversation(user_id, f"{run_tag} {kind} {index}")
+    _record(run_tag, conversation_id)
+
+    item = turn.QueuedAsk(turn_id=uuid.uuid4().hex, question=question, conversation_id=conversation_id)
+    times: dict[str, int] = {}
+    route: str | None = None
+    error: str | None = None
+
+    async def emit(event: dict[str, Any]) -> None:
+        nonlocal route, error
+        elapsed = round((turn_trace.now() - item.received_at) * 1000)
+        kind_ = event.get("type")
+        if kind_ in ("answer_delta", "answer") and "first_token" not in times:
+            times["first_token"] = elapsed
+        if kind_ in ("answer", "check_update", "done"):
+            times.setdefault(str(kind_), elapsed)
+        if kind_ == "plan":
+            route = event.get("route")
+        if kind_ == "error":
+            error = str(event.get("code"))
+
+    turns: list[turn_trace.ChatTurn] = []
+    with _capture_turn(turns):
+        await turn.run_turn(user_id, item, emit)
+    usage = turns[0].usage if turns else turn_trace.TurnUsage()
+    return Result(
+        type=kind,
+        index=index,
+        outcome="answered" if "answer" in times else f"failed:{error}",
+        route=route,
+        time_to_first_token_ms=times.get("first_token"),
+        time_to_answer_ms=times.get("answer"),
+        time_to_check_ms=times.get("check_update"),
+        time_to_done_ms=times.get("done"),
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        reasoning_tokens=usage.reasoning_tokens,
+        embedding_tokens=usage.embedding_tokens,
+        llm_calls=usage.llm_calls,
+        cost_usd=round(usage.cost_usd, 6),
+    )
+
+
+def percentile(values: list[int], pct: float) -> float | None:
+    """Linear interpolation between closest ranks (numpy's default). With 10 values, p95 lies
+    between the 9th and 10th fastest, so it is close to the maximum."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = (len(ordered) - 1) * pct / 100
+    low, high = math.floor(rank), math.ceil(rank)
+    return ordered[low] + (ordered[high] - ordered[low]) * (rank - low)
+
+
+def summarize(results: list[Result]) -> dict[str, dict[str, Any]]:
+    summary: dict[str, dict[str, Any]] = {}
+    for kind in TYPES:
+        rows = [r for r in results if r.type == kind]
+        if not rows:
+            continue
+        ok = [r for r in rows if r.time_to_answer_ms is not None]
+        ttft = [r.time_to_first_token_ms for r in ok if r.time_to_first_token_ms is not None]
+        tta = [r.time_to_answer_ms for r in ok if r.time_to_answer_ms is not None]
+        n = len(ok) or 1
+        summary[kind] = {
+            "questions": len(rows),
+            "answered": len(ok),
+            "routes": {route: sum(r.route == route for r in rows) for route in sorted({str(r.route) for r in rows})},
+            "ttft_p50_ms": percentile(ttft, 50),
+            "ttft_p95_ms": percentile(ttft, 95),
+            "answer_p50_ms": percentile(tta, 50),
+            "answer_p95_ms": percentile(tta, 95),
+            "avg_input_tokens": round(sum(r.input_tokens for r in ok) / n),
+            "avg_output_tokens": round(sum(r.output_tokens for r in ok) / n),
+            "avg_reasoning_tokens": round(sum(r.reasoning_tokens for r in ok) / n),
+            "avg_embedding_tokens": round(sum(r.embedding_tokens for r in ok) / n),
+            "avg_llm_calls": round(sum(r.llm_calls for r in ok) / n, 2),
+            "avg_cost_usd": round(sum(r.cost_usd for r in ok) / n, 6),
+        }
+    return summary
+
+
+def _fmt(ms: float | None) -> str:
+    return "-" if ms is None else f"{ms / 1000:.2f}s"
+
+
+def print_summary(summary: dict[str, dict[str, Any]]) -> None:
+    print()
+    print(f"{'type':<12}{'n':>4}{'TTFT p50':>10}{'TTFT p95':>10}{'ans p50':>10}{'ans p95':>10}"
+          f"{'in tok':>8}{'out tok':>9}{'calls':>7}{'cost':>10}")
+    for kind, s in summary.items():
+        print(f"{kind:<12}{s['answered']:>2}/{s['questions']:<1}{_fmt(s['ttft_p50_ms']):>10}"
+              f"{_fmt(s['ttft_p95_ms']):>10}{_fmt(s['answer_p50_ms']):>10}{_fmt(s['answer_p95_ms']):>10}"
+              f"{s['avg_input_tokens']:>8}{s['avg_output_tokens']:>9}{s['avg_llm_calls']:>7}"
+              f"{'$' + format(s['avg_cost_usd'], '.5f'):>10}")
+        print(f"{'':<12}routes: {s['routes']}")
+
+
+def load_questions(path: Path, types: list[str], per_type: int) -> dict[str, list[str]]:
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    questions: dict[str, list[str]] = {}
+    for kind in types:
+        items = [str(q).strip() for q in data.get(kind, []) if str(q).strip()]
+        if len(items) < per_type:
+            raise SystemExit(f"{path.name}: '{kind}' has {len(items)} questions, need {per_type}")
+        questions[kind] = items[:per_type]
+    return questions
+
+
+def _quiet_console() -> None:
+    """Keep info logs going to Logfire, but print only warnings and errors here."""
+    levels = {"debug": 10, "info": 20, "warning": 30, "warn": 30, "error": 40, "exception": 40, "critical": 50}
+
+    def drop_below_warning(logger: Any, method: str, event: dict[str, Any]) -> dict[str, Any]:
+        if levels.get(method, 20) < 30:
+            raise structlog.DropEvent
+        return event
+
+    processors = list(structlog.get_config()["processors"])
+    processors.insert(len(processors) - 1, drop_below_warning)  # after Logfire, before the renderer
+    structlog.configure(processors=processors)
+
+
+async def find_user(email: str) -> uuid.UUID:
+    async with SessionLocal() as session:
+        user_id = (
+            await session.execute(select(User.id).where(func.lower(User.email) == email.strip().lower()))
+        ).scalar_one_or_none()
+    if user_id is None:
+        raise SystemExit("No user with that email in this database.")
+    return user_id
+
+
+async def main() -> int:
+    parser = argparse.ArgumentParser(description="Reply-latency benchmark (dev only).")
+    parser.add_argument("--email", required=True, help="the existing user to run as")
+    parser.add_argument("--questions", type=Path, default=BENCH_DIR / "questions.toml")
+    parser.add_argument("--per-type", type=int, default=10)
+    parser.add_argument("--types", nargs="+", choices=TYPES, default=list(TYPES))
+    parser.add_argument("--label", default="run", help="name for the results file, e.g. baseline")
+    parser.add_argument("--cleanup", action="store_true", help="only delete leftovers of earlier runs")
+    args = parser.parse_args()
+
+    settings = get_settings()
+    if "production" in {settings.environment.strip().lower(), os.environ.get("ENV", "").strip().lower()}:
+        print("refusing to run: the environment is production.")
+        return 2
+
+    setup_observability("latency-bench")
+    _quiet_console()
+    try:
+        user_id = await find_user(args.email)
+        if args.cleanup:
+            print(f"Deleted {await cleanup(user_id)} benchmark conversations.")
+            return 0
+
+        questions = load_questions(args.questions, args.types, args.per_type)
+        print(f"Connected sources: {', '.join(await connections.connected_sources(user_id)) or '(none)'}")
+        run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+        run_tag = f"[bench {run_id}]"
+        turn.enqueue_turn_followups = _no_followups  # type: ignore[assignment]
+
+        results: list[Result] = []
+        try:
+            # Round-robin over the types, so slow minutes on OpenAI's side hit every type alike.
+            for index in range(args.per_type):
+                for kind in args.types:
+                    result = await run_one(user_id, run_tag, kind, index + 1, questions[kind][index])
+                    results.append(result)
+                    print(f"{kind:<12} #{index + 1:<3} {result.outcome:<10} route={result.route!s:<13} "
+                          f"first={_fmt(result.time_to_first_token_ms)} answer={_fmt(result.time_to_answer_ms)} "
+                          f"cost=${result.cost_usd:.5f}")
+        finally:
+            removed = await cleanup(user_id, only_tag=run_tag)
+            print(f"Deleted the {removed} conversations this run created.")
+
+        summary = summarize(results)
+        print_summary(summary)
+        out = BENCH_DIR / f"results-{args.label}-{run_id}.json"
+        out.write_text(
+            json.dumps(
+                {
+                    "label": args.label,
+                    "run_id": run_id,
+                    "models": {
+                        "fast": settings.openai_model_fast,
+                        "answer": settings.openai_model_answer,
+                        "effort_fast": settings.openai_reasoning_effort_fast,
+                        "effort_answer": settings.openai_reasoning_effort_answer,
+                    },
+                    "summary": summary,
+                    "results": [asdict(r) for r in results],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        print(f"\nSaved {out.relative_to(BENCH_DIR.parent)}")
+    finally:
+        await engine.dispose()
+    return 0
+
+
+if __name__ == "__main__":
+    if sys.platform == "win32":
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    sys.exit(asyncio.run(main()))

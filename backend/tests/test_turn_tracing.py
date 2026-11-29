@@ -39,11 +39,11 @@ class AnsweringGraph:
     """Stands in for the agent: plans, ranks two items, answers, and uses some tokens."""
 
     async def astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        turn_trace.add_llm_usage(input_tokens=100, output_tokens=20, reasoning_tokens=5)
+        turn_trace.add_llm_usage(input_tokens=100, output_tokens=20, reasoning_tokens=5, cost_usd=0.001)
         yield {"planner": {"plan": PLAN}}
-        turn_trace.add_embedding_tokens(30)
+        turn_trace.add_embedding_tokens(30, cost_usd=0.0000006)
         yield {"rank_results": {"ranked": ["evidence 1", "evidence 2"]}}
-        turn_trace.add_llm_usage(input_tokens=400, output_tokens=80, reasoning_tokens=0)
+        turn_trace.add_llm_usage(input_tokens=400, output_tokens=80, reasoning_tokens=0, cost_usd=None)
         yield {"generate_answer": {"answer": ANSWER}}
         yield {"check_citations": {"citation_check": AnswerCheck(checked=True, sentences=[])}}
 
@@ -103,6 +103,7 @@ async def test_ws_turn_is_its_own_trace_ended_when_the_answer_is_sent(
     assert attrs["outcome"] == "answered"
     assert (attrs["input_tokens"], attrs["output_tokens"], attrs["reasoning_tokens"]) == (500, 100, 5)
     assert attrs["embedding_tokens"] == 30
+    assert attrs["estimated_cost_usd"] == pytest.approx(0.0010006)  # unknown price adds nothing
     assert 0 <= int(attrs["time_to_plan_ms"]) <= int(attrs["time_to_answer_ms"])  # type: ignore[arg-type]
 
     text = _all_attribute_text(capfire)

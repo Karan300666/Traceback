@@ -174,7 +174,7 @@ async def _call(
         if cost is not None:  # unknown model: leave it out rather than record a non-number
             attributes["estimated_cost_usd"] = round(cost, 8)
         span.set_attributes(attributes)
-        add_llm_usage(usage.input_tokens, usage.output_tokens, usage.reasoning_tokens)  # chat_turn totals
+        add_llm_usage(usage.input_tokens, usage.output_tokens, usage.reasoning_tokens, cost)  # chat_turn totals
         labels = {"call_type": call.name, "model": model}
         _tokens.add(usage.input_tokens - usage.cached_input_tokens, {**labels, "kind": "input"})
         _tokens.add(usage.cached_input_tokens, {**labels, "kind": "cached_input"})

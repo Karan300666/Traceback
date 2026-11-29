@@ -26,15 +26,16 @@ async def _embed(text: str, kind: str) -> list[float]:
             dimensions=EMBEDDING_DIMENSIONS,  # 1536: the pgvector columns stay the same
         )
         tokens = response.usage.prompt_tokens if response.usage else 0
+        cost = tokens * EMBEDDING_PRICE_PER_MILLION / 1e6
         span.set_attributes(
             {
                 "input_tokens": tokens,
-                "estimated_cost_usd": tokens * EMBEDDING_PRICE_PER_MILLION / 1e6,
+                "estimated_cost_usd": cost,
                 "latency_ms": round((time.perf_counter() - started) * 1000),
             }
         )
         _tokens.add(tokens, {"model": EMBEDDING_MODEL, "kind": kind})
-        add_embedding_tokens(tokens)  # chat_turn totals
+        add_embedding_tokens(tokens, cost)  # chat_turn totals
         if not response.data or len(response.data[0].embedding) != EMBEDDING_DIMENSIONS:
             raise ValueError("Embedding response was empty or had the wrong size")
         return list(response.data[0].embedding)

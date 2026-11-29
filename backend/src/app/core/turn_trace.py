@@ -35,6 +35,8 @@ class TurnUsage:
     reasoning_tokens: int = 0
     embedding_tokens: int = 0
     llm_calls: int = 0
+    # Sum of the per-call estimates (models without a known price add nothing).
+    cost_usd: float = 0.0
 
 
 # Set for the duration of a turn. LangGraph runs nodes in tasks with a copy of the context; the
@@ -42,19 +44,23 @@ class TurnUsage:
 _usage: ContextVar[TurnUsage | None] = ContextVar("turn_usage", default=None)
 
 
-def add_llm_usage(input_tokens: int, output_tokens: int, reasoning_tokens: int) -> None:
+def add_llm_usage(
+    input_tokens: int, output_tokens: int, reasoning_tokens: int, cost_usd: float | None = None
+) -> None:
     usage = _usage.get()
     if usage is not None:
         usage.input_tokens += input_tokens
         usage.output_tokens += output_tokens
         usage.reasoning_tokens += reasoning_tokens
         usage.llm_calls += 1
+        usage.cost_usd += cost_usd or 0.0
 
 
-def add_embedding_tokens(tokens: int) -> None:
+def add_embedding_tokens(tokens: int, cost_usd: float = 0.0) -> None:
     usage = _usage.get()
     if usage is not None:
         usage.embedding_tokens += tokens
+        usage.cost_usd += cost_usd
 
 
 def now() -> float:
@@ -68,6 +74,11 @@ class ChatTurn:
         self._received_at = received_at
         self._usage = usage
         self.outcome: Outcome | None = None
+
+    @property
+    def usage(self) -> TurnUsage:
+        """Token and cost totals so far (read by scripts/latency_bench.py)."""
+        return self._usage
 
     def _elapsed_ms(self) -> int:
         return round((time.perf_counter() - self._received_at) * 1000)
@@ -105,6 +116,7 @@ class ChatTurn:
                 "reasoning_tokens": u.reasoning_tokens,
                 "embedding_tokens": u.embedding_tokens,
                 "llm_calls": u.llm_calls,
+                "estimated_cost_usd": round(u.cost_usd, 8),
             }
         )
         if self.outcome is None:  # ended without an answer or a recorded failure

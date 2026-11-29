@@ -43,7 +43,4 @@ async def recall_memories(
         RecalledMemory(text=m.text, type=m.type, similarity=1.0 - float(d))
         for m, d in rows
     ]
-    print("Settings value:", get_settings().memory_min_similarity)
-    print("Function argument:", min_similarity)
-    print("Final threshold:", threshold)
     return [r for r in recalled if r.similarity >= threshold]

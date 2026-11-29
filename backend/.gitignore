@@ -12,3 +12,6 @@ wheels/
 # Secrets and credentials
 .env
 token.json
+
+# Latency benchmark questions and results (describe the user's own data)
+bench/
