@@ -19,6 +19,7 @@ from app.core.crypto import DecryptionError, decrypt, encrypt
 from app.core.redis import get_redis
 from app.db.models import Connection, ConnectionStatus, Provider
 from app.db.session import SessionLocal, SingleStatementSession
+from app.services import search_cache
 from app.services.oauth_state import pop_state, save_state
 
 log = structlog.get_logger()
@@ -338,7 +339,8 @@ async def _store(
         row.scopes = grant.scopes
         await session.commit()
         await session.refresh(row)
-        return row
+    await search_cache.purge(user_id, provider.value)  # new account or site: old results are stale
+    return row
 
 
 async def complete_connect(user_id: uuid.UUID, provider: Provider, code: str, state: str) -> Connection:
@@ -597,6 +599,7 @@ async def choose_jira_site(user_id: uuid.UUID, site_id: str) -> Connection:
         row.status = ConnectionStatus.ACTIVE
         await session.commit()
         await session.refresh(row)
+    await search_cache.purge(user_id, Provider.JIRA.value)  # results came from the old site
     log.info("jira_site_chosen")
     return row
 
@@ -678,5 +681,6 @@ async def disconnect(user_id: uuid.UUID, provider: Provider) -> bool:
     async with SessionLocal() as session:
         await session.execute(delete(Connection).where(Connection.id == conn.id))
         await session.commit()
+    await search_cache.purge(user_id, provider.value)
     log.info("connection_deleted", provider=provider.value)
     return True

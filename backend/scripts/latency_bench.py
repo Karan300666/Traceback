@@ -55,7 +55,7 @@ from app.core.observability import setup_observability
 from app.db.models import Conversation, User
 from app.db.session import SessionLocal, engine
 from app.realtime import turn
-from app.services import connections, conversations
+from app.services import connections, conversations, search_cache
 
 BENCH_DIR = Path(__file__).resolve().parent.parent / "bench"
 LEDGER = BENCH_DIR / "created_conversations.json"
@@ -191,9 +191,14 @@ async def _no_followups(*args: Any, **kwargs: Any) -> None:
     """Replaces enqueue_turn_followups: no memory extraction or summary for benchmark turns."""
 
 
-async def run_one(user_id: uuid.UUID, run_tag: str, kind: str, index: int, question: str) -> Result:
-    conversation_id = await conversations.create_conversation(user_id, f"{run_tag} {kind} {index}")
-    _record(run_tag, conversation_id)
+async def run_one(
+    user_id: uuid.UUID, run_tag: str, kind: str, index: int, question: str,
+    conversation_id: uuid.UUID | None = None,
+) -> Result:
+    """One question in a new tagged conversation, or (conversation_id) as a follow-up in one."""
+    if conversation_id is None:
+        conversation_id = await conversations.create_conversation(user_id, f"{run_tag} {kind} {index}")
+        _record(run_tag, conversation_id)
 
     item = turn.QueuedAsk(turn_id=uuid.uuid4().hex, question=question, conversation_id=conversation_id)
     times: dict[str, int] = {}
@@ -256,7 +261,7 @@ def step_medians(rows: list[Result]) -> dict[str, float | None]:
 
 def summarize(results: list[Result]) -> dict[str, dict[str, Any]]:
     summary: dict[str, dict[str, Any]] = {}
-    for kind in TYPES:
+    for kind in dict.fromkeys(r.type for r in results):  # in the order they ran
         rows = [r for r in results if r.type == kind]
         if not rows:
             continue
@@ -289,16 +294,16 @@ def _fmt(ms: float | None) -> str:
 
 def print_summary(summary: dict[str, dict[str, Any]]) -> None:
     print()
-    print(f"{'type':<12}{'n':>4}{'TTFT p50':>10}{'TTFT p95':>10}{'ans p50':>10}{'ans p95':>10}"
+    print(f"{'type':<19}{'n':>4}{'TTFT p50':>10}{'TTFT p95':>10}{'ans p50':>10}{'ans p95':>10}"
           f"{'in tok':>8}{'out tok':>9}{'calls':>7}{'cost':>10}")
     for kind, s in summary.items():
-        print(f"{kind:<12}{s['answered']:>2}/{s['questions']:<1}{_fmt(s['ttft_p50_ms']):>10}"
+        print(f"{kind:<19}{s['answered']:>2}/{s['questions']:<1}{_fmt(s['ttft_p50_ms']):>10}"
               f"{_fmt(s['ttft_p95_ms']):>10}{_fmt(s['answer_p50_ms']):>10}{_fmt(s['answer_p95_ms']):>10}"
               f"{s['avg_input_tokens']:>8}{s['avg_output_tokens']:>9}{s['avg_llm_calls']:>7}"
               f"{'$' + format(s['avg_cost_usd'], '.5f'):>10}")
-        print(f"{'':<12}routes: {s['routes']}")
+        print(f"{'':<19}routes: {s['routes']}")
         steps = ", ".join(f"{name} {ms / 1000:.2f}s" for name, ms in s["step_p50_ms"].items() if ms is not None)
-        print(f"{'':<12}step p50: {steps}")
+        print(f"{'':<19}step p50: {steps}")
 
 
 def load_questions(path: Path, types: list[str], per_type: int) -> dict[str, list[str]]:
@@ -344,6 +349,9 @@ async def main() -> int:
     parser.add_argument("--types", nargs="+", choices=TYPES, default=list(TYPES))
     parser.add_argument("--label", default="run", help="name for the results file, e.g. baseline")
     parser.add_argument("--cleanup", action="store_true", help="only delete leftovers of earlier runs")
+    parser.add_argument("--ask-twice", action="store_true",
+                        help="ask each question again in the same conversation (reported as <type>_repeat): "
+                             "measures a follow-up that can reuse cached search results")
     args = parser.parse_args()
 
     settings = get_settings()
@@ -372,11 +380,19 @@ async def main() -> int:
             # Round-robin over the types, so slow minutes on OpenAI's side hit every type alike.
             for index in range(args.per_type):
                 for kind in args.types:
+                    # Fresh searches: nothing cached from an earlier question or run.
+                    await search_cache.purge(user_id)
                     result = await run_one(user_id, run_tag, kind, index + 1, questions[kind][index])
-                    results.append(result)
-                    print(f"{kind:<12} #{index + 1:<3} {result.outcome:<10} route={result.route!s:<13} "
-                          f"first={_fmt(result.time_to_first_token_ms)} answer={_fmt(result.time_to_answer_ms)} "
-                          f"cost=${result.cost_usd:.5f}")
+                    runs = [result]
+                    if args.ask_twice:
+                        conversation_id = uuid.UUID(_read_ledger()[run_tag][-1])
+                        runs.append(await run_one(user_id, run_tag, f"{kind}_repeat", index + 1,
+                                                  questions[kind][index], conversation_id))
+                    for r in runs:
+                        results.append(r)
+                        print(f"{r.type:<19} #{index + 1:<3} {r.outcome:<10} route={r.route!s:<13} "
+                              f"first={_fmt(r.time_to_first_token_ms)} answer={_fmt(r.time_to_answer_ms)} "
+                              f"cost=${r.cost_usd:.5f}")
         finally:
             removed = await cleanup(user_id, only_tag=run_tag)
             print(f"Deleted the {removed} conversations this run created.")

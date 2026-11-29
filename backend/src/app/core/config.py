@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     # Tune with scripts/router_check.py. Set 2026-11-30 on 48 held-out questions: general
     # questions score low against any examples (0.20-0.43), so the margin does the work; every
     # wrong route there had a margin under 0.04, and 0.08 accepted 30 with none wrong.
+    # Search results are reused for this long, per user and identical search (0 turns it off).
+    search_cache_ttl_seconds: int = 60
     router_min_similarity: float = 0.25
     router_min_margin: float = 0.08
     auth_secret: SecretStr

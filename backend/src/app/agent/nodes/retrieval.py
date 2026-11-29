@@ -13,6 +13,7 @@ from app.core.config import get_settings
 from app.db.models import Provider
 from app.db.session import SingleStatementSession
 from app.memory.recall import recall_memories
+from app.services import search_cache
 from app.services.connections import (
     NeedsReconnect,
     NeedsSiteChoice,
@@ -61,6 +62,10 @@ async def memory_search(payload: dict[str, Any]) -> dict[str, Any]:
 async def fetch_source(payload: dict[str, Any]) -> dict[str, Any]:
     step: SearchStep = payload["step"]
     name = step.source.value
+    cached = await search_cache.get(payload["user_id"], step)
+    if cached is not None:
+        log.info("search_cache_hit", source=name, results=len(cached))
+        return {"evidence": cached}
     try:
         if step.source == Source.GMAIL:
             user_id = uuid.UUID(payload["user_id"])
@@ -98,6 +103,7 @@ async def fetch_source(payload: dict[str, Any]) -> dict[str, Any]:
                 items = await search_jira(step, token, site)
         else:
             return {"errors": [f"{name} search is not built yet"]}
+        await search_cache.put(payload["user_id"], step, items)
         return {"evidence": items}
     except NotConnected:
         return {"errors": [f"{name} is not connected"]}

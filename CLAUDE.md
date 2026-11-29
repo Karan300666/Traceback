@@ -61,6 +61,9 @@ Scripts (from `backend/`): `scripts/latency_bench.py --email <user>` (reply late
 
 OAuth flows live in `backend/src/app/services/connections.py` (one state per flow, bound to the user and provider, usable once; tokens encrypted at rest; refresh under a Redis lock; on a 401, `refresh_after_unauthorized` reuses a token another request just got). Search tools: `backend/src/app/tools/{gmail,notion,jira}.py`; all log counts only, never search terms.
 
+- Gmail uses the REST API with `httpx` (no Google client library): the queries of a search group run concurrently, at most 8 emails are read, 4 at a time. Notion reads at most 3 pages, all at once. Ranking embeds all candidates in one request (`embed_many`) and reuses the router's question vector.
+- Search cache (`services/search_cache.py`, Redis, `SEARCH_CACHE_TTL_SECONDS`, default 60, 0 turns it off): the same search (source, keywords, status, person, time range) by the same user reuses its results. The key holds the user id and an HMAC of the search (no query text); the value is encrypted with `ENCRYPTION_KEYS`. Connecting, disconnecting or choosing a Jira site purges that source for the user. Any cache error counts as a miss. `latency_bench.py` purges it before every question; `--ask-twice` measures a repeat.
+
 Jira (Atlassian OAuth 2.0 3LO) settings in `backend/.env`: `JIRA_CLIENT_ID`, `JIRA_CLIENT_SECRET`, `JIRA_REDIRECT_URI` (default `http://localhost:3000/connect/jira/callback`). Create the app at developer.atlassian.com/console/myapps with the Jira API scopes `read:jira-work` and `read:jira-user` and that callback URL.
 
 - Atlassian uses rotating refresh tokens: every refresh returns a new refresh token, which must replace the stored one (a bad one gets 403 `invalid_grant` and the connection becomes `needs_reconnect`).
