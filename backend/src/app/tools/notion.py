@@ -14,9 +14,9 @@ NOTION_API = "https://api.notion.com/v1"
 NOTION_VERSION = "2026-03-11"
 MAX_QUERIES = 3
 PAGE_SIZE = 10
-MAX_PAGES = 5
+MAX_PAGES = 3  # pages read in full per search; ranking keeps the relevant ones
 MAX_SNIPPET_CHARS = 1500
-CONCURRENCY = 3
+CONCURRENCY = MAX_PAGES  # every page is read at the same time
 TIMEOUT = 15.0
 
 
@@ -102,14 +102,17 @@ def _to_evidence(page: dict[str, Any], markdown: str | None) -> Evidence:
     )
 
 
-async def search_notion(step: SearchStep, token: str) -> list[Evidence]:
+async def search_notion(
+    step: SearchStep, token: str, transport: httpx.AsyncBaseTransport | None = None
+) -> list[Evidence]:
+    """Title searches run concurrently; the best MAX_PAGES pages are then read all at once."""
     queries = build_queries(step)
     if not queries:
         return []
     log.info("notion_search", queries=len(queries))  # count only: the terms come from the question
 
     headers = {"Authorization": f"Bearer {token}", "Notion-Version": NOTION_VERSION}
-    async with httpx.AsyncClient(headers=headers, timeout=TIMEOUT) as client:
+    async with httpx.AsyncClient(headers=headers, timeout=TIMEOUT, transport=transport) as client:
         result_lists = await asyncio.gather(*(_search_titles(client, q) for q in queries))
         pages = _rank_pages(list(result_lists))
         sem = asyncio.Semaphore(CONCURRENCY)
