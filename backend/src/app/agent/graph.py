@@ -19,11 +19,18 @@ from app.agent.tracing import source_of, traced
 def route_after_plan(state: AgentState) -> list[Send] | str:
     plan = state["plan"]
     sends: list[Send] = []
-    if plan.route in (Route.MEMORY, Route.BOTH):
+    # route_question may have recalled memories already (in parallel with the planner).
+    if plan.route in (Route.MEMORY, Route.BOTH) and "memories" not in state:
+        same_query = plan.memory_query == state.get("question")
         sends.append(
             Send(
                 "memory_search",
-                {"memory_query": plan.memory_query, "user_id": state.get("user_id")},
+                {
+                    "memory_query": plan.memory_query,
+                    "user_id": state.get("user_id"),
+                    # The router's vector of the question, when that is the query: no re-embedding.
+                    "query_vector": state.get("question_vector") if same_query else None,
+                },
             )
         )
     if plan.route in (Route.EXTERNAL, Route.BOTH):

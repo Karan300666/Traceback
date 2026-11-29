@@ -13,7 +13,7 @@ from app.agent.plan import SearchStep, Source
 from app.agent.state import AgentState
 from app.core.config import get_settings
 from app.db.models import Provider
-from app.db.session import SessionLocal
+from app.db.session import SingleStatementSession
 from app.memory.recall import recall_memories
 from app.services.connections import (
     NeedsReconnect,
@@ -35,23 +35,30 @@ MAX_EVIDENCE = 8
 EMBED_CONCURRENCY = 5
 
 
+async def recall_texts(user_id: str, query: str, query_vector: list[float] | None = None) -> list[str]:
+    """The user's memories relevant to `query`, formatted for the answer prompt. Raises on error."""
+    async with SingleStatementSession() as session:  # one read: one round trip
+        recalled = await recall_memories(session, uuid.UUID(user_id), query, query_vector=query_vector)
+    log.info(
+        "memory_recalled",
+        count=len(recalled),
+        scores=[round(r.similarity, 3) for r in recalled],
+        reused_vector=query_vector is not None,
+    )
+    return [f"[{r.type.value}] {r.text}" for r in recalled]
+
+
 async def memory_search(payload: dict[str, Any]) -> dict[str, Any]:
     query = payload.get("memory_query")
     user_id = payload.get("user_id")
     if not query or not user_id:
         return {"memories": []}
     try:
-        async with SessionLocal() as session:
-            recalled = await recall_memories(session, uuid.UUID(user_id), query)
+        memories = await recall_texts(user_id, query, payload.get("query_vector"))
     except Exception:
         log.exception("memory_search_failed")
         return {"memories": [], "errors": ["long-term memory could not be searched"]}
-    log.info(
-        "memory_recalled",
-        count=len(recalled),
-        scores=[round(r.similarity, 3) for r in recalled],
-    )
-    return {"memories": [f"[{r.type.value}] {r.text}" for r in recalled]}
+    return {"memories": memories}
 
 
 async def fetch_source(payload: dict[str, Any]) -> dict[str, Any]:

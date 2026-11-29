@@ -23,11 +23,16 @@ async def recall_memories(
     user_id: uuid.UUID,
     query: str,
     min_similarity: float | None = None,
+    *,
+    query_vector: list[float] | None = None,
 ) -> list[RecalledMemory]:
+    """query_vector: the query's embedding when the caller already has it (the router embeds
+    the question), which saves an embedding call."""
     threshold = (
         get_settings().memory_min_similarity if min_similarity is None else min_similarity
     )
-    query_vector = await embed_query(query)
+    if query_vector is None:
+        query_vector = await embed_query(query)
     distance = Memory.embedding.cosine_distance(query_vector)  # type: ignore[attr-defined]
 
     stmt = (

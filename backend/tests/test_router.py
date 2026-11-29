@@ -21,6 +21,8 @@ from app.agent.router import (
     rule_route,
     skips_planner,
 )
+from app.db.models import MemoryType
+from app.memory.recall import RecalledMemory
 from app.services import llm
 
 S, G, SEARCH, MEM = RouteLabel.SMALL_TALK, RouteLabel.GENERAL, RouteLabel.NEEDS_SEARCH, RouteLabel.NEEDS_MEMORY
@@ -119,6 +121,7 @@ class FakeLLM:
         self.tiers: list[str] = []
         self.started: list[str] = []
         self.structured: list[str] = []
+        self.plan = RetrievalPlan(reasoning="General.", route=Route.NO_RETRIEVAL, memory_query=None, steps=[])
 
     async def generate(self, prompt: str, system: str | None = None, *, tier: str = "fast") -> str:
         self.tiers.append(tier)
@@ -130,7 +133,7 @@ class FakeLLM:
         self.structured.append(schema.__name__)
         if schema is JudgeResult:
             return JudgeResult(verdicts=[])
-        return RetrievalPlan(reasoning="General.", route=Route.NO_RETRIEVAL, memory_query=None, steps=[])
+        return self.plan
 
 
 @pytest.fixture
@@ -234,24 +237,84 @@ async def test_search_question_always_goes_to_the_planner(
     assert result["route_decision"].label == SEARCH
 
 
-async def test_memory_question_recalls_memories_without_the_planner(
-    fake_llm: FakeLLM, router_vectors: FakeRouterEmbeddings, monkeypatch: pytest.MonkeyPatch
+class FakeRecall:
+    """Stands in for recall_memories: records (query, vector) and returns `results` in turn."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.calls: list[tuple[str, list[float] | None]] = []
+        self.results: list[list[str]] = []
+        monkeypatch.setattr(retrieval, "recall_memories", self.recall)
+
+    async def recall(self, session: Any, user_id: uuid.UUID, query: str, min_similarity: float | None = None,
+                     *, query_vector: list[float] | None = None) -> list[Any]:
+        self.calls.append((query, query_vector))
+        texts = self.results.pop(0) if self.results else []
+        return [RecalledMemory(text=t, type=MemoryType.ROLE, similarity=0.5) for t in texts]
+
+
+@pytest.fixture
+def fake_recall(monkeypatch: pytest.MonkeyPatch) -> FakeRecall:
+    return FakeRecall(monkeypatch)
+
+
+def _ask(question: str) -> dict[str, Any]:
+    return {"question": question, "user_id": str(uuid.uuid4()), "connected": ["jira"]}
+
+
+async def test_memory_question_recalls_with_the_routers_vector_without_the_planner(
+    fake_llm: FakeLLM, router_vectors: FakeRouterEmbeddings, fake_recall: FakeRecall
 ) -> None:
     router_vectors.vector = [0.0, 0.1, 0.1, 0.9]
-    queries: list[str] = []
-
-    async def fake_recall(session: Any, user_id: uuid.UUID, query: str) -> list[Any]:
-        queries.append(query)
-        return []
-
-    monkeypatch.setattr(retrieval, "recall_memories", fake_recall)
-    result = await graph.ainvoke(
-        {"question": "What is my role?", "user_id": str(uuid.uuid4()), "connected": ["jira"]}
-    )
+    fake_recall.results = [["User is a PM"]]
+    result = await graph.ainvoke(_ask("What is my role?"))
 
     assert "RetrievalPlan" not in fake_llm.structured  # started, then cancelled
-    assert queries == ["What is my role?"]
+    assert fake_recall.calls == [("What is my role?", [0.0, 0.1, 0.1, 0.9])]  # no second embedding
+    assert router_vectors.calls == 1
     assert result["plan"].route == Route.MEMORY
+    assert result["memories"] == ["[role] User is a PM"]
+
+
+async def test_memories_are_recalled_while_the_planner_runs(
+    fake_llm: FakeLLM, router_vectors: FakeRouterEmbeddings, fake_recall: FakeRecall
+) -> None:
+    router_vectors.vector = [0.0, 0.62, 0.6, 0.0]  # undecided: the planner plans
+    fake_llm.plan = RetrievalPlan(reasoning="About the user.", route=Route.MEMORY,
+                                  memory_query="My project?", steps=[])
+    fake_recall.results = [["User works on Project X"]]
+    result = await graph.ainvoke(_ask("My project?"))
+
+    # Recalled once, during planning, with the router's vector; memory_search did not run again.
+    assert fake_recall.calls == [("My project?", [0.0, 0.62, 0.6, 0.0])]
+    assert result["memories"] == ["[role] User works on Project X"]
+    assert result["plan_source"] == "planner"
+
+
+async def test_planners_own_memory_query_is_tried_when_the_question_found_nothing(
+    fake_llm: FakeLLM, router_vectors: FakeRouterEmbeddings, fake_recall: FakeRecall
+) -> None:
+    router_vectors.vector = [0.0, 0.62, 0.6, 0.0]
+    fake_llm.plan = RetrievalPlan(reasoning="About the user.", route=Route.MEMORY,
+                                  memory_query="user's current project", steps=[])
+    fake_recall.results = [[], ["User works on Project X"]]
+    result = await graph.ainvoke(_ask("How's my thing going?"))
+
+    assert fake_recall.calls == [
+        ("How's my thing going?", [0.0, 0.62, 0.6, 0.0]),  # prefetch: nothing
+        ("user's current project", None),  # memory_search with the planner's query, embedded anew
+    ]
+    assert result["memories"] == ["[role] User works on Project X"]
+
+
+async def test_prefetched_memories_are_not_used_when_the_plan_needs_none(
+    fake_llm: FakeLLM, router_vectors: FakeRouterEmbeddings, fake_recall: FakeRecall
+) -> None:
+    router_vectors.vector = [0.0, 0.62, 0.6, 0.0]
+    fake_recall.results = [["User is a PM"]]
+    result = await graph.ainvoke(_ask("What is an API?"))  # planner: no_retrieval
+
+    assert result["plan"].route == Route.NO_RETRIEVAL
+    assert "memories" not in result
 
 
 async def test_router_failure_falls_back_to_the_planner(
