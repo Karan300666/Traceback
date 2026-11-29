@@ -7,11 +7,15 @@ import { cn } from "@/lib/utils";
 
 const CITATION_GROUP = /\[([A-Z]+-\d+(?:\s*,\s*[A-Z]+-\d+)*)\]/g;
 
-function CitationChip({ id, source }: { id: string; source?: Evidence }) {
+function CitationChip({ id, source, pending }: { id: string; source?: Evidence; pending?: boolean }) {
     const href = source ? safeHttpUrl(source.url) : undefined;
     const base =
         "mx-0.5 inline-flex items-center rounded border px-1 align-baseline text-[0.7rem] leading-5 font-medium";
 
+    if (pending) {
+        // The answer is still streaming: sources arrive with the full answer.
+        return <span className={cn(base, "text-muted-foreground")}>{id}</span>;
+    }
     if (!source || !href) {
         return (
             <span className={cn(base, "border-destructive/50 text-destructive")} title="No matching source">
@@ -32,14 +36,18 @@ function CitationChip({ id, source }: { id: string; source?: Evidence }) {
     );
 }
 
-function renderWithCitations(text: string, sources: Map<string, Evidence>): ReactNode[] {
+export function renderWithCitations(
+    text: string,
+    sources: Map<string, Evidence>,
+    { pending = false }: { pending?: boolean } = {},
+): ReactNode[] {
     const parts: ReactNode[] = [];
     let last = 0;
     for (const match of text.matchAll(CITATION_GROUP)) {
         const start = match.index ?? 0;
         if (start > last) parts.push(text.slice(last, start));
         for (const id of match[1].split(",").map((s) => s.trim())) {
-            parts.push(<CitationChip key={`${start}-${id}`} id={id} source={sources.get(id)} />);
+            parts.push(<CitationChip key={`${start}-${id}`} id={id} source={sources.get(id)} pending={pending} />);
         }
         last = start + match[0].length;
     }

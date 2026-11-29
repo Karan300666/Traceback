@@ -3,6 +3,7 @@
 import { LoaderCircle, RotateCcw, TriangleAlert, WifiOff } from "lucide-react";
 
 import { PipelineStatus } from "@/components/chat/pipeline-status";
+import { StreamingAnswer } from "@/components/chat/streaming-answer";
 import { Button } from "@/components/ui/button";
 import { useCountdown } from "@/hooks/use-countdown";
 import type { TurnFailure, TurnView } from "@/lib/chat/chat-session";
@@ -22,6 +23,8 @@ export function TurnStatus({ turn, onRetry }: { turn: TurnView; onRetry: () => v
             return <PipelineStatus phase="planning" sources={[]} />;
         case "searching":
             return <PipelineStatus phase="searching" sources={turn.sources} />;
+        case "answering":
+            return <StreamingAnswer text={turn.draft} />;
         case "failed":
             return turn.failure ? <FailedTurn failure={turn.failure} onRetry={onRetry} /> : null;
         case "lost":

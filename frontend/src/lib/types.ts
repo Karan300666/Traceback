@@ -105,6 +105,8 @@ export type ChatErrorCode =
 export type ServerEvent =
     | { type: "started"; turn_id: string; conversation_id: string }
     | ({ type: "plan"; turn_id: string } & Plan)
+    /** A piece of the answer while the model writes it; the full answer event follows. */
+    | { type: "answer_delta"; turn_id: string; text: string }
     | {
           type: "answer";
           turn_id: string;

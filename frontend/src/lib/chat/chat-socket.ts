@@ -10,6 +10,9 @@ import type { ServerEvent, TurnEvent } from "@/lib/types";
  *   started/error event belongs to the oldest ask that has not been matched yet.
  * - A running turn survives a dropped socket: the server sends its remaining events to the
  *   user's newest socket. Matched turns are therefore kept across reconnects.
+ * - Turn events, in order: started, plan, answer_delta (zero or more pieces of the answer
+ *   while it streams), answer (the full answer, which replaces the streamed text), done.
+ *   error can replace the rest at any point; the streamed text is then dropped.
  */
 
 export type SocketStatus =

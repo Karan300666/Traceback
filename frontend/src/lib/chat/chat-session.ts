@@ -5,7 +5,7 @@ import { nowMs, recordReplyTime } from "@/lib/telemetry/reply-timer";
 import type { ChatMessage, Plan, Source, TurnEvent } from "@/lib/types";
 
 /** Where a question is, from sending until its answer arrives. */
-export type TurnPhase = "sending" | "planning" | "searching" | "failed" | "lost";
+export type TurnPhase = "sending" | "planning" | "searching" | "answering" | "failed" | "lost";
 
 export type TurnFailure =
   | { kind: "run_failed" }
@@ -18,6 +18,8 @@ export interface TurnView {
   sources: Source[];
   failure: TurnFailure | null;
   lostReason: "dropped" | "replaced" | null;
+  /** The answer text received so far while it streams; replaced by the full answer. */
+  draft: string;
 }
 
 export interface ChatSnapshot {
@@ -35,7 +37,7 @@ export interface ChatSessionDeps {
   onConversationMissing: (conversationId: string | null) => void;
 }
 
-const ACTIVE: ReadonlySet<TurnPhase> = new Set(["sending", "planning", "searching"]);
+const ACTIVE: ReadonlySet<TurnPhase> = new Set(["sending", "planning", "searching", "answering"]);
 
 let localCounter = 0;
 
@@ -87,7 +89,7 @@ export class ChatSession {
       messages: [...this.snapshot.messages, { id: localId, role: "user", content: text }],
       turns: {
         ...this.snapshot.turns,
-        [localId]: { question: text, phase: "sending", sources: [], failure: null, lostReason: null },
+        [localId]: { question: text, phase: "sending", sources: [], failure: null, lostReason: null, draft: "" },
       },
     });
     const handle = this.deps.ask(text, this.snapshot.conversationId, (event) => this.onEvent(localId, event));
@@ -136,6 +138,11 @@ export class ChatSession {
         this.patchTurn(localId, { phase: "searching", sources });
         return;
       }
+      case "answer_delta": {
+        const turn = this.snapshot.turns[localId];
+        this.patchTurn(localId, { phase: "answering", draft: turn.draft + event.text });
+        return;
+      }
       case "answer": {
         const sentAt = this.sentAt.get(localId);
         if (sentAt !== undefined) recordReplyTime(sentAt, event.turn_id, event.conversation_id);
@@ -161,7 +168,8 @@ export class ChatSession {
         this.finish(localId);
         return;
       case "connection_lost":
-        this.patchTurn(localId, { phase: "lost", lostReason: event.reason });
+        // A half-streamed answer is dropped: the full one may still arrive in history.
+        this.patchTurn(localId, { phase: "lost", lostReason: event.reason, draft: "" });
         this.finish(localId);
         if (event.reason === "replaced") notify.error(CHAT_MESSAGES.connectionLost, CHAT_MESSAGES.movedToOtherTab);
         else notify.error(CHAT_MESSAGES.connectionLost, CHAT_MESSAGES.connectionLostDetail);
@@ -181,7 +189,7 @@ export class ChatSession {
         return;
       case "rate_limited": {
         const seconds = Math.max(1, Math.ceil(retryAfter ?? 1));
-        this.patchTurn(localId, { phase: "failed", failure: { kind: "rate_limited", retryAfter: seconds } });
+        this.patchTurn(localId, { phase: "failed", failure: { kind: "rate_limited", retryAfter: seconds }, draft: "" });
         notify.rateLimited(seconds);
         return;
       }
@@ -191,11 +199,12 @@ export class ChatSession {
         this.deps.onConversationMissing(this.snapshot.conversationId);
         return;
       case "run_failed":
-        this.patchTurn(localId, { phase: "failed", failure: { kind: "run_failed" } });
+        // The model may have stopped part-way: drop the text streamed so far.
+        this.patchTurn(localId, { phase: "failed", failure: { kind: "run_failed" }, draft: "" });
         notify.error(CHAT_MESSAGES.runFailed, CHAT_MESSAGES.runFailedDetail);
         return;
       default: // bad_message, unknown_message_type
-        this.patchTurn(localId, { phase: "failed", failure: { kind: "bad_message" } });
+        this.patchTurn(localId, { phase: "failed", failure: { kind: "bad_message" }, draft: "" });
         notify.error(CHAT_MESSAGES.badMessage);
     }
   }
