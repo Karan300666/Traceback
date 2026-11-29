@@ -11,6 +11,7 @@ from app.agent.nodes.retrieval import (
     merge_evidence,
     rank_results,
 )
+from app.agent.nodes.route import route_question
 from app.agent.plan import Route
 from app.agent.state import AgentState
 from app.agent.tracing import source_of, traced
@@ -34,10 +35,18 @@ def route_after_plan(state: AgentState) -> list[Send] | str:
     return sends or "generate_answer"
 
 
+def route_after_router(state: AgentState) -> list[Send] | str:
+    """The router decided: go where its plan leads. Undecided: ask the planner."""
+    if "plan" not in state:
+        return "planner"
+    return route_after_plan(state)
+
+
 def build_graph():  # type: ignore[no-untyped-def]
     builder = StateGraph(AgentState)
 
     builder.add_node("load_context", traced("load_context", load_context))
+    builder.add_node("route_question", traced("route_question", route_question))
     builder.add_node("planner", traced("planner", planner_node))
     builder.add_node("memory_search", traced("memory_search", memory_search))
     builder.add_node("fetch_source", traced("fetch_source", fetch_source, source_of))
@@ -48,7 +57,12 @@ def build_graph():  # type: ignore[no-untyped-def]
     builder.add_node("return_answer", traced("return_answer", return_answer))
 
     builder.add_edge(START, "load_context")
-    builder.add_edge("load_context", "planner")
+    builder.add_edge("load_context", "route_question")
+    builder.add_conditional_edges(
+        "route_question",
+        route_after_router,
+        ["planner", "memory_search", "fetch_source", "generate_answer"],
+    )
     builder.add_conditional_edges(
         "planner",
         route_after_plan,

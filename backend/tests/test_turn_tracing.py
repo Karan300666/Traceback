@@ -99,6 +99,7 @@ async def test_ws_turn_is_its_own_trace_ended_when_the_answer_is_sent(
     assert uuid.UUID(str(attrs["conversation_id"]))
     assert attrs["route"] == "external"
     assert json.loads(str(attrs["planned_sources"])) == ["gmail", "jira"]  # Logfire stores lists as JSON
+    assert attrs["route_decided_by"] == "planner"
     assert attrs["evidence_count"] == 2
     assert attrs["outcome"] == "answered"
     assert (attrs["input_tokens"], attrs["output_tokens"], attrs["reasoning_tokens"]) == (500, 100, 5)

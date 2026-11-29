@@ -8,12 +8,21 @@ import logfire
 
 from app.agent.citations import AnswerCheck
 from app.agent.plan import RetrievalPlan
+from app.agent.router import RouteDecision
 
 Node = Callable[[Any], Awaitable[dict[str, Any]]]
 
 
 def _summary(update: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
+    decision = update.get("route_decision")
+    if isinstance(decision, RouteDecision):
+        out["router_label"] = decision.label.value
+        out["router_method"] = decision.method
+        if decision.score is not None:
+            out["router_score"] = round(decision.score, 4)
+        if decision.margin is not None:
+            out["router_margin"] = round(decision.margin, 4)
     plan = update.get("plan")
     if isinstance(plan, RetrievalPlan):
         out["route"] = plan.route.value

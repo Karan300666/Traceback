@@ -19,7 +19,9 @@ from app.core.config import get_settings
 from app.core.turn_trace import add_llm_usage
 
 T = TypeVar("T", bound=BaseModel)
-Tier = Literal["fast", "answer"]
+# small_talk: the answer to a greeting or thanks; the fast model with no reasoning.
+Tier = Literal["fast", "answer", "small_talk"]
+SMALL_TALK_EFFORT = "none"
 
 
 class LLMOutputError(ValueError):
@@ -41,6 +43,7 @@ class CallType:
 _TEXT_CALLS: dict[Tier, CallType] = {
     "fast": CallType("summary", 800),
     "answer": CallType("answer", 6000),
+    "small_talk": CallType("small_talk_answer", 400),
 }
 # Structured calls always use the FAST tier; the schema tells which step is calling.
 _STRUCTURED_CALLS: dict[str, CallType] = {
@@ -131,7 +134,12 @@ async def _call(
 ) -> Response:
     settings = get_settings()
     model = model or (settings.openai_model_answer if tier == "answer" else settings.openai_model_fast)
-    effort = settings.openai_reasoning_effort_answer if tier == "answer" else settings.openai_reasoning_effort_fast
+    if tier == "answer":
+        effort = settings.openai_reasoning_effort_answer
+    elif tier == "small_talk":
+        effort = SMALL_TALK_EFFORT
+    else:
+        effort = settings.openai_reasoning_effort_fast
     request: dict[str, Any] = {
         "model": model,
         # Static system prompt first (instructions), variable content after (input),

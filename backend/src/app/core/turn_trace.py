@@ -86,9 +86,15 @@ class ChatTurn:
     def conversation(self, conversation_id: str) -> None:
         self._span.set_attribute("conversation_id", conversation_id)
 
-    def plan_sent(self, route: str, sources: list[str]) -> None:
+    def plan_sent(self, route: str, sources: list[str], decided_by: str = "planner") -> None:
+        """decided_by: "planner", or the router method that skipped it ("rule", "semantic")."""
         self._span.set_attributes(
-            {"time_to_plan_ms": self._elapsed_ms(), "route": route, "planned_sources": sorted(set(sources))}
+            {
+                "time_to_plan_ms": self._elapsed_ms(),
+                "route": route,
+                "planned_sources": sorted(set(sources)),
+                "route_decided_by": decided_by,
+            }
         )
 
     def answer_sent(self, evidence_count: int, memory_count: int) -> None:

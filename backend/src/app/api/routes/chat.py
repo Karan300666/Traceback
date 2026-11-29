@@ -42,9 +42,9 @@ async def chat(
             conversation_id, MessageRole.USER, body.question
         )
 
-        async def plan_ready(plan: RetrievalPlan) -> None:
+        async def plan_ready(plan: RetrievalPlan, decided_by: str) -> None:
             # No plan event over HTTP: time_to_plan_ms is when the plan is ready.
-            turn.plan_sent(plan.route.value, [s.source.value for s in plan.steps])
+            turn.plan_sent(plan.route.value, [s.source.value for s in plan.steps], decided_by)
 
         try:
             result = await run_graph(

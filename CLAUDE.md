@@ -40,12 +40,14 @@ All model calls go through `backend/src/app/services/llm.py` (Responses API: `re
 | `OPENAI_MODEL_FAST` | `gpt-5.4-mini-2026-03-17` | Planner, citation judge, memory extraction and conflicts, summaries. |
 | `OPENAI_MODEL_ANSWER` | `gpt-5.4-2026-03-05` | The answer (`tier="answer"`, passed only by `generate_answer`). |
 | `OPENAI_REASONING_EFFORT_FAST` / `_ANSWER` | `none` / `low` | Both models accept none, low, medium, high, xhigh. |
+
+Routing (`agent/router.py`, node `route_question` after `load_context`): a message made only of greetings, thanks, acknowledgements or goodbyes is small talk by rule (no model call). It skips the planner and is answered by `OPENAI_MODEL_FAST` at effort `none` (`tier="small_talk"`). Everything else goes to the planner.
 | `LLM_TIMEOUT_SECONDS`, `LLM_MAX_RETRIES`, `TURN_TIMEOUT_SECONDS` | `45`, `1`, `150` | Per request, SDK retries, whole question. |
 | `MEMORY_MIN_SIMILARITY`, `MEMORY_CANDIDATE_SIMILARITY`, `MEMORY_DUPLICATE_SIMILARITY`, `EVIDENCE_MIN_SIMILARITY`, `EVIDENCE_RELATIVE_MARGIN` | see `config.py` | Embedding thresholds: re-tune with `scripts/similarity_check.py` when the embedding model changes. |
 
 Rules: never send `temperature` (reasoning models may reject it); keep static instructions in `system` and only variable content in `prompt` (prompt caching); refusals, empty or incomplete output raise `LLMOutputError` (a `ValueError`, which callers already retry or fall back on); every structured-output schema must be valid for strict mode (all fields required, optional ones nullable, no defaults).
 
-Scripts (from `backend/`): `scripts/similarity_check.py` (threshold tuning), `scripts/compare_answer_models.py` (10 sample questions through the answer step with both models: answers, tokens, cost), `scripts/reset_ai_data.py --yes` (one-off dev cleanup: deletes all memories and conversations; refuses in production).
+Scripts (from `backend/`): `scripts/latency_bench.py --email <user>` (reply latency for the questions in the git-ignored `bench/questions.toml`, see `scripts/bench_questions.example.toml`: runs as an existing user with their stored connections, skips follow-up jobs, deletes only the conversations it tagged; results in `bench/`), `scripts/similarity_check.py` (threshold tuning), `scripts/compare_answer_models.py` (10 sample questions through the answer step with both models: answers, tokens, cost), `scripts/reset_ai_data.py --yes` (one-off dev cleanup: deletes all memories and conversations; refuses in production).
 
 ## Sources (Gmail, Notion, Jira)
 
@@ -73,7 +75,7 @@ Setup lives in `backend/src/app/core/observability.py` and `frontend/src/instrum
 - OpenAI calls are traced by manual spans in `llm.py` / `embeddings.py` (call type, model, effort, tokens incl. cached and reasoning, estimated cost, latency, errors) plus the `openai.tokens` metric per call type. Do not use `logfire.instrument_openai()`: it always records prompts and responses and cannot be told not to.
 - FastAPI request arguments are not recorded (only validation error locations); SQL is recorded without parameter values; Redis without values; HTTP without bodies; Next.js URLs without query strings.
 - A tracing integration that fails to start is skipped with a warning; tracing must never stop the app.
-- Reply latency (`backend/src/app/core/turn_trace.py`): one `chat_turn` span per question, from receiving it until the answer is sent (attributes: ids, route, planned sources, evidence count, token totals, `time_to_plan_ms`, `time_to_answer_ms`, `outcome`). WebSocket turns are their own trace, linked to the connection span. Agent steps are child spans named after the node (`agent/tracing.py`). Background jobs always start a new trace (`jobs/tasks.py`). Work that is not part of the reply (the `done` event, job enqueue) goes after the span ends.
+- Reply latency (`backend/src/app/core/turn_trace.py`): one `chat_turn` span per question, from receiving it until the answer is sent (attributes: ids, route, `route_decided_by` (`planner`, `rule` or `semantic`), planned sources, evidence count, token totals, `estimated_cost_usd`, `time_to_plan_ms`, `time_to_answer_ms`, `outcome`). WebSocket turns are their own trace, linked to the connection span. Agent steps are child spans named after the node (`agent/tracing.py`). Background jobs always start a new trace (`jobs/tasks.py`). Work that is not part of the reply (the `done` event, job enqueue) goes after the span ends.
 - Browser: `chat_reply_client` (send pressed until the answer event arrives), exported through `/telemetry/v1/traces`, which requires a session, adds the token server-side and passes only that span with `turn_id` and `conversation_id`.
 - Tests force `LOGFIRE_TOKEN=""`, so test runs never send traces.
 

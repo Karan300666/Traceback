@@ -4,6 +4,7 @@ from typing import Annotated, TypedDict
 from app.agent.citations import AnswerCheck
 from app.agent.evidence import Evidence
 from app.agent.plan import RetrievalPlan
+from app.agent.router import RouteDecision
 
 
 class AgentState(TypedDict, total=False):
@@ -12,6 +13,7 @@ class AgentState(TypedDict, total=False):
     connected: list[str]
     summary: str | None
     recent_messages: list[dict[str, str]]
+    route_decision: RouteDecision
     plan: RetrievalPlan
     evidence: Annotated[list[Evidence], operator.add]
     errors: Annotated[list[str], operator.add]

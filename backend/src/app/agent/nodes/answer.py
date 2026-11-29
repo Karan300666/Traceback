@@ -2,6 +2,7 @@ from pathlib import Path
 from typing import Any
 
 from app.agent.evidence import format_evidence
+from app.agent.router import RouteLabel
 from app.agent.state import AgentState
 from app.services import llm
 
@@ -29,7 +30,11 @@ def build_answer_prompt(state: AgentState) -> str:
 
 
 async def generate_answer(state: AgentState) -> dict[str, Any]:
-    answer = await llm.generate(build_answer_prompt(state), system=SYSTEM_PROMPT, tier="answer")
+    decision = state.get("route_decision")
+    small_talk = decision is not None and decision.label == RouteLabel.SMALL_TALK
+    answer = await llm.generate(
+        build_answer_prompt(state), system=SYSTEM_PROMPT, tier="small_talk" if small_talk else "answer"
+    )
     return {"answer": answer}
 
 

@@ -64,9 +64,10 @@ def _plan_event(turn_id: str, plan: RetrievalPlan) -> dict[str, Any]:
 
 
 async def run_graph(
-    graph_input: dict[str, Any], on_plan: Callable[[RetrievalPlan], Awaitable[None]]
+    graph_input: dict[str, Any], on_plan: Callable[[RetrievalPlan, str], Awaitable[None]]
 ) -> dict[str, Any]:
-    """Run the agent within the turn time limit. on_plan is called as soon as the plan exists.
+    """Run the agent within the turn time limit. on_plan is called as soon as the plan exists,
+    with who made it: "planner", or the router's method ("rule", "semantic").
     Returns the final values of _KEEP. Shared by the WebSocket turn and the HTTP /chat route."""
     result: dict[str, Any] = {}
     try:
@@ -78,8 +79,9 @@ async def run_graph(
                     for key in _KEEP:
                         if key in update:
                             result[key] = update[key]
-                    if node == "planner" and "plan" in update:
-                        await on_plan(update["plan"])
+                    if node in ("route_question", "planner") and "plan" in update:
+                        decision = update.get("route_decision")
+                        await on_plan(update["plan"], decision.method if decision else "planner")
     except TimeoutError:
         log.error("turn_timed_out")  # the caller handles it like any failed run
         raise
@@ -152,9 +154,9 @@ async def _run_turn(
             "user_message_id": str(user_message_id),
             "connected": await connections.connected_sources(user_id),
         }
-        async def send_plan(plan: RetrievalPlan) -> None:
+        async def send_plan(plan: RetrievalPlan, decided_by: str) -> None:
             await emit(_plan_event(turn_id, plan))
-            turn.plan_sent(plan.route.value, [s.source.value for s in plan.steps])
+            turn.plan_sent(plan.route.value, [s.source.value for s in plan.steps], decided_by)
 
         result = await run_graph(graph_input, send_plan)
 
