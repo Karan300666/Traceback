@@ -54,7 +54,8 @@ export function ChatComposer({ onSend, disabled = false, hint = null }: ChatComp
                     maxLength={MAX_QUESTION_CHARS}
                     placeholder="Ask about your projects"
                     aria-label="Your question"
-                    className="max-h-40 min-h-10 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+                    // Long questions still scroll (wheel, touch, caret); the scrollbar is hidden.
+                    className="max-h-40 min-h-10 resize-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
                 />
                 <Button type="submit" size="icon" className="rounded-xl" aria-label="Send" disabled={disabled || empty}>
                     <Send />

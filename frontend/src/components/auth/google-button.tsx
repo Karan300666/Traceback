@@ -3,8 +3,14 @@ import { Button } from "@/components/ui/button";
 export function GoogleButton({ next, label = "Continue with Google" }: { next?: string | null; label?: string }) {
   const href = next ? `/auth/google?next=${encodeURIComponent(next)}` : "/auth/google";
   return (
-    <Button  variant="outline" className="h-12 w-full rounded-xl text-base">
-      <a href={href}>{label}</a>
+    // The whole button is the link (a link nested inside a <button> only works on its text, if at all).
+    <Button
+      variant="outline"
+      className="h-12 w-full rounded-xl text-base"
+      nativeButton={false}
+      render={<a href={href} />}
+    >
+      {label}
     </Button>
   );
 }

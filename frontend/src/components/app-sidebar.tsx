@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronsUpDown, LogOut, Plug, Plus, Shield } from "lucide-react";
+import { ChevronsUpDown, LogOut, PanelLeftClose, Plug, Plus, Shield } from "lucide-react";
 import Link from "next/link";
 import { useTransition, type MouseEvent } from "react";
 
@@ -10,6 +10,7 @@ import { useSidebarPeek } from "@/components/layout/sidebar-peek";
 import { SidebarResizer } from "@/components/layout/sidebar-resizer";
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -63,7 +64,19 @@ export function AppSidebar({
     >
       <SidebarHeader onClick={closeOnPhoneNavigation}>
         {/* Desktop: room on the left for the fixed panel button (PanelToggle). */}
-        <div className="flex h-10 items-center px-2 md:pl-11">
+        <div className="flex h-10 items-center gap-1 px-1 md:px-2 md:pl-11">
+          {/* Phones only: the slide-over panel's close button, left of the logo like the
+              desktop PanelToggle. */}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Close sidebar"
+            title="Close sidebar"
+            className="md:hidden"
+            onClick={closeOnPhone}
+          >
+            <PanelLeftClose />
+          </Button>
           <Logo />
         </div>
         <SidebarMenu>
