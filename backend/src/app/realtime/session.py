@@ -38,7 +38,9 @@ class UserSession:
         try:
             async with self._send_lock:
                 await ws.send_json(event)
-        except Exception:
+        # noqa: a failed send (closed, reset, disconnected: several exception types) must never
+        # stop the running turn; the socket is dropped and the next one gets later events.
+        except Exception:  # noqa: BLE001
             if self.ws is ws:
                 self.ws = None
 
@@ -76,7 +78,7 @@ async def attach(user_id: uuid.UUID, ws: WebSocket) -> UserSession:
     if old is not None and old is not ws:
         try:
             await old.close(code=CLOSE_REPLACED)
-        except Exception:  # noqa: S110
+        except Exception:  # noqa: BLE001, S110 - best effort: the old socket may already be gone
             pass
     return session
 

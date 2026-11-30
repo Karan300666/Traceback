@@ -1,16 +1,15 @@
 import asyncio
 import hashlib
+import hmac
 import secrets
 import time
 import uuid
-import hmac
+from dataclasses import dataclass
 
 import bcrypt
 from authlib.jose import JsonWebToken
 
 from app.core.config import get_settings
-
-from dataclasses import dataclass
 
 _jwt = JsonWebToken(["HS256"])
 

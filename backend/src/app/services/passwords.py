@@ -8,10 +8,18 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.security import hash_password, hash_token, new_verification_token, verify_password
+from app.core.security import (
+    hash_password,
+    hash_token,
+    new_verification_token,
+    verify_password,
+)
 from app.db.models import EmailVerificationToken, PasswordResetToken, User
 from app.db.session import SessionLocal
-from app.jobs.enqueue import enqueue_password_changed_email, enqueue_password_reset_email
+from app.jobs.enqueue import (
+    enqueue_password_changed_email,
+    enqueue_password_reset_email,
+)
 from app.services.auth import get_user_by_email
 from app.services.email import send_password_changed_email, send_password_reset_email
 from app.services.sessions import revoke_all_sessions

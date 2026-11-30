@@ -1,7 +1,7 @@
 import uuid
+from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, EmailStr, Field
-from typing import Annotated
 
 
 def _fits_bcrypt(value: str) -> str:

@@ -1,32 +1,40 @@
 import uuid
-from typing import Annotated
+from typing import Annotated, TypedDict
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import Principal, get_current_principal, get_current_user_id, require_internal_key
-from app.schemas.auth import ChangePasswordRequest, ResetPasswordRequest, GoogleSignInRequest, MeOut  
-from app.services import passwords as passwords_service
+from app.api.deps import (
+    Principal,
+    get_current_principal,
+    get_current_user_id,
+    require_internal_key,
+)
 from app.core import ratelimit
 from app.db.models import User
 from app.db.session import get_session
 from app.jobs.enqueue import EnqueueError
 from app.schemas.auth import (
+    ChangePasswordRequest,
     EmailRequest,
+    GoogleSignInRequest,
     LoginOut,
     LoginRequest,
+    MeOut,
     RefreshRequest,
+    ResetPasswordRequest,
     SignupRequest,
     StatusOut,
     TokenOut,
     UserOut,
-    VerifyEmailRequest,
     VerifyCodeRequest,
+    VerifyEmailRequest,
 )
 from app.services import auth as auth_service
-from app.services import sessions as sessions_service
 from app.services import google_signin
+from app.services import passwords as passwords_service
+from app.services import sessions as sessions_service
 from app.services import sign_in_codes as sign_in_codes_service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -149,7 +157,14 @@ async def me(user_id: Annotated[uuid.UUID, Depends(get_current_user_id)], sessio
         google_linked=user.google_sub is not None,
     )
 
-def _token_out(tokens: sessions_service.IssuedTokens) -> dict[str, object]:
+class _TokenFields(TypedDict):
+    access_token: str
+    expires_in: int
+    refresh_token: str | None
+    refresh_expires_in: int | None
+
+
+def _token_out(tokens: sessions_service.IssuedTokens) -> _TokenFields:
     return {
         "access_token": tokens.access_token,
         "expires_in": tokens.expires_in,

@@ -6,9 +6,15 @@ from sqlalchemy import delete, or_
 from sqlalchemy.engine import CursorResult
 
 from app.core.config import get_settings
-from app.db.models import AuthSession, EmailVerificationToken, Memory, RefreshToken, PasswordResetToken, SignInCode
+from app.db.models import (
+    AuthSession,
+    EmailVerificationToken,
+    Memory,
+    PasswordResetToken,
+    RefreshToken,
+    SignInCode,
+)
 from app.db.session import SessionLocal
-
 
 log = structlog.get_logger()
 

@@ -53,7 +53,7 @@ def _origin_allowed(websocket: WebSocket) -> bool:
 async def _safe_close(websocket: WebSocket, code: int) -> None:
     try:
         await websocket.close(code=code)
-    except Exception:  # noqa: S110
+    except Exception:  # noqa: BLE001, S110 - best effort: the socket may already be gone, in any way
         pass
 
 

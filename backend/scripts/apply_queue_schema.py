@@ -5,10 +5,10 @@ from pathlib import Path
 # Add 'src' directory to Python path before importing app modules
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from app.jobs.queue import queue
 from procrastinate.exceptions import ConnectorException
 from psycopg.errors import DuplicateObject
 
+from app.jobs.queue import queue
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
