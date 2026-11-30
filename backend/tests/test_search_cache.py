@@ -38,7 +38,6 @@ async def users() -> AsyncIterator[list[str]]:
     yield ids
     for user_id in ids:
         await search_cache.purge(user_id)
-    await get_redis().aclose()
 
 
 async def test_a_cached_search_is_returned_only_to_the_same_user(users: list[str]) -> None:
@@ -145,4 +144,3 @@ async def test_disconnecting_a_source_purges_its_cached_results(
     assert await connections.disconnect(user, Provider.GMAIL)
 
     assert await search_cache.get(user, _step(["zephyr"])) is None
-    await get_redis().aclose()

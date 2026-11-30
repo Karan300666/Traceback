@@ -22,6 +22,7 @@ import pytest
 from sqlalchemy import delete
 
 from app.api.deps import Principal, get_current_principal
+from app.core import redis as redis_module
 from app.db.models import User
 from app.db.session import SessionLocal, engine
 from app.main import app
@@ -41,6 +42,9 @@ async def _fresh_pool() -> AsyncIterator[None]:
     # Every test runs on its own event loop; pooled connections cannot cross loops.
     yield
     await engine.dispose()
+    if redis_module._client is not None:  # nor can the Redis client's connections
+        await redis_module._client.aclose()
+        redis_module._client = None
 
 
 @pytest.fixture

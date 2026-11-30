@@ -65,15 +65,6 @@ async def _find_token(db: AsyncSession, raw: str) -> RefreshToken | None:
     return result.scalar_one_or_none()
 
 
-async def _revoke_session(db: AsyncSession, session_id: uuid.UUID) -> None:
-    await db.execute(
-        update(AuthSession)
-        .where(AuthSession.id == session_id, AuthSession.revoked_at.is_(None))
-        .values(revoked_at=datetime.now(UTC))
-    )
-    await db.commit()
-
-
 async def refresh(db: AsyncSession, raw: str) -> IssuedTokens:
     now = datetime.now(UTC)
 
@@ -116,8 +107,15 @@ async def refresh(db: AsyncSession, raw: str) -> IssuedTokens:
         access, expires_in = create_access_token(user.id, row.session_id)
         return IssuedTokens(access, expires_in, None, None)
 
-    # An old token came back after the grace window: treat it as stolen.
+    # An old token came back after the grace window: treat it as stolen. Whoever holds the
+    # newer token (the attacker or the user) is logged out too; the user signs in again.
+    await _revoke_session(db, auth_session.id)
+    log.warning("refresh_token_reuse_detected")
+    raise InvalidRefreshToken
+
+
 async def _revoke_session(db: AsyncSession, session_id: uuid.UUID) -> None:
+    """End a session: its refresh tokens stop working, and its access tokens are denied at once."""
     await db.execute(
         update(AuthSession)
         .where(AuthSession.id == session_id, AuthSession.revoked_at.is_(None))
