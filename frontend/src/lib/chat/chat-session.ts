@@ -2,7 +2,7 @@ import type { AskHandle, TurnHandler } from "@/lib/chat/chat-socket";
 import { CHAT_MESSAGES } from "@/lib/messages";
 import { notify } from "@/lib/notify";
 import { nowMs, recordReplyTime } from "@/lib/telemetry/reply-timer";
-import type { ChatMessage, Plan, Source, TurnEvent } from "@/lib/types";
+import type { AnswerCheck, ChatMessage, Plan, Source, TurnEvent } from "@/lib/types";
 
 /** Where a question is, from sending until its answer arrives. */
 export type TurnPhase = "sending" | "planning" | "searching" | "answering" | "failed" | "lost";
@@ -120,7 +120,14 @@ export class ChatSession {
   // ---------- events ----------
 
   private onEvent(localId: string, event: TurnEvent): void {
-    if (this.disposed || !this.snapshot.turns[localId]) return;
+    if (this.disposed) return;
+    if (!this.snapshot.turns[localId]) {
+      // After the answer the turn no longer blocks sending; it still gets the final citation
+      // marks, then "done".
+      if (event.type === "check_update") this.applyCheck(event.message_id, event.check);
+      if (event.type === "done" || event.type === "error" || event.type === "connection_lost") this.finish(localId);
+      return;
+    }
 
     switch (event.type) {
       case "started": {
@@ -158,8 +165,10 @@ export class ChatSession {
         const messages = [...this.snapshot.messages];
         const index = messages.findIndex((message) => message.id === localId);
         messages.splice(index === -1 ? messages.length : index + 1, 0, answer);
+        // The next question can be sent now; the handle stays until "done", for check_update.
         this.update({ messages, turns: this.withoutTurn(localId) });
-        this.finish(localId);
+        this.plans.delete(localId);
+        this.sentAt.delete(localId);
         this.deps.onAnswered(event.conversation_id);
         return;
       }
@@ -210,6 +219,14 @@ export class ChatSession {
   }
 
   // ---------- state helpers ----------
+
+  private applyCheck(messageId: string, check: AnswerCheck): void {
+    this.update({
+      messages: this.snapshot.messages.map((message) =>
+        message.id === messageId && message.role === "assistant" ? { ...message, check } : message,
+      ),
+    });
+  }
 
   private finish(localId: string): void {
     this.handles.get(localId)?.release();

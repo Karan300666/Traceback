@@ -31,7 +31,8 @@ export function toChatMessage(message: ApiMessage): ChatMessage {
             route: meta.route,
             plan: meta.plan,
             sources: meta.sources,
-            check: meta.check,
+            // Saved while the follow-up check ran and never updated (it failed): not verified.
+            check: meta.check.pending ? { ...meta.check, pending: false, checked: false } : meta.check,
         };
     }
     // Answers saved before metadata existed: plain text, no trace, sources or citation warning.

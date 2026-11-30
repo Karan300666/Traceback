@@ -1,4 +1,4 @@
-import { TriangleAlert } from "lucide-react";
+import { LoaderCircle, TriangleAlert } from "lucide-react";
 
 import { CopyButton } from "@/components/chat/copy-button";
 import { SentenceView } from "@/components/chat/sentence-view";
@@ -27,7 +27,8 @@ export function MessageView({ message }: { message: ChatMessage }) {
     const sourcesById = new Map(
         message.sources.flatMap((s) => (s.cite_id ? [[s.cite_id, s] as const] : [])),
     );
-    const unchecked = message.route !== "no_retrieval" && !message.check.checked;
+    const checking = Boolean(message.check.pending);
+    const unchecked = message.route !== "no_retrieval" && !message.check.checked && !checking;
 
     return (
         <div className="space-y-3">
@@ -37,6 +38,12 @@ export function MessageView({ message }: { message: ChatMessage }) {
                     <SentenceView key={index} sentence={sentence} sources={sourcesById} />
                 ))}
             </p>
+            {checking && (
+                <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" />
+                    Checking citations against the sources…
+                </p>
+            )}
             {unchecked && (
                 <p className="flex items-center gap-2 text-xs text-muted-foreground">
                     <TriangleAlert className="size-3.5" />

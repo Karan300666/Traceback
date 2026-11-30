@@ -37,6 +37,8 @@ export interface SentenceCheck {
 export interface AnswerCheck {
     checked: boolean;
     sentences: SentenceCheck[];
+    /** The follow-up check is still running; a check_update event brings the final marks. */
+    pending?: boolean;
 }
 
 export interface ConversationSummary {
@@ -117,6 +119,8 @@ export type ServerEvent =
           sources: Evidence[];
           check: AnswerCheck;
       }
+    /** The final citation marks for an answer already shown (after the follow-up check). */
+    | { type: "check_update"; turn_id: string; message_id: string; check: AnswerCheck }
     | { type: "done"; turn_id: string }
     | { type: "error"; code: ChatErrorCode; turn_id?: string; retry_after?: number }
     | { type: "pong" };

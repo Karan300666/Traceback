@@ -11,8 +11,10 @@ import type { ServerEvent, TurnEvent } from "@/lib/types";
  * - A running turn survives a dropped socket: the server sends its remaining events to the
  *   user's newest socket. Matched turns are therefore kept across reconnects.
  * - Turn events, in order: started, plan, answer_delta (zero or more pieces of the answer
- *   while it streams), answer (the full answer, which replaces the streamed text), done.
- *   error can replace the rest at any point; the streamed text is then dropped.
+ *   while it streams), answer (the full answer, which replaces the streamed text),
+ *   check_update (final citation marks, only when answer.check.pending), done. error can
+ *   replace the rest at any point; the streamed text is then dropped. After answer the
+ *   next question may be sent, so events of two turns can interleave (each has its turn_id).
  */
 
 export type SocketStatus =
