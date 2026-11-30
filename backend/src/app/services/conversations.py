@@ -81,6 +81,24 @@ async def add_message(
     return message_id
 
 
+# The final citation marks replace the instant ones (one statement, one round trip).
+_UPDATE_CHECK = text("""
+UPDATE messages SET metadata = jsonb_set(metadata, '{check}', CAST(:check AS jsonb))
+WHERE id = :message_id AND conversation_id = :conversation_id AND role = 'assistant'
+  AND metadata IS NOT NULL
+""")
+
+
+async def update_message_check(
+    conversation_id: uuid.UUID, message_id: uuid.UUID, check: dict[str, Any]
+) -> None:
+    async with SingleStatementSession() as session:
+        await session.execute(
+            _UPDATE_CHECK,
+            {"message_id": message_id, "conversation_id": conversation_id, "check": json.dumps(check)},
+        )
+
+
 @dataclass(frozen=True)
 class TurnStart:
     conversation_id: uuid.UUID

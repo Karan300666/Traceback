@@ -22,7 +22,7 @@ def running(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
     finish = asyncio.Event()
     started: list[str] = []
 
-    async def fake_run_turn(user_id: uuid.UUID, item: QueuedAsk, emit: Any) -> None:
+    async def fake_run_turn(user_id: uuid.UUID, item: QueuedAsk, emit: Any, background: Any = None) -> None:
         started.append(item.question)
         await finish.wait()
 

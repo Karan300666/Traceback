@@ -154,16 +154,16 @@ def _assign_cite_ids(items: list[Evidence]) -> list[Evidence]:
 
 async def _score(
     question: str, items: list[Evidence], question_vector: list[float] | None = None
-) -> list[tuple[Evidence, float]]:
-    """Similarity of each item to the question, from ONE embeddings request for all items
-    (plus the question, unless the router already embedded it)."""
+) -> list[tuple[Evidence, float, list[float]]]:
+    """Similarity of each item to the question (and the item's vector), from ONE embeddings
+    request for all items (plus the question, unless the router already embedded it)."""
     texts = [f"{item.title}\n{item.snippet}" for item in items]
     if question_vector is None:
         question_vector, *item_vectors = await embed_many([question, *texts], kind="ranking")
     else:
         item_vectors = await embed_many(texts, kind="ranking")
     return [
-        (item, _cosine(question_vector, vector))
+        (item, _cosine(question_vector, vector), vector)
         for item, vector in zip(items, item_vectors, strict=True)
     ]
 
@@ -172,24 +172,29 @@ async def rank_results(state: AgentState) -> dict[str, Any]:
     merged = state.get("merged", [])
     if not merged:
         return {"ranked": []}
+    vectors: dict[str, list[float]] = {}
     try:
         scored = await _score(state["question"], merged, state.get("question_vector"))
     except Exception:
         log.exception("ranking_failed_fallback")
         top = _newest_first(merged)[:MAX_EVIDENCE]
     else:
-        scored.sort(key=lambda pair: pair[1], reverse=True)
+        scored.sort(key=lambda row: row[1], reverse=True)
         settings = get_settings()
         best = scored[0][1]
         # Relative to the best match: an absolute bar alone drops the right email when every
         # score is moderate, which is normal for this embedding model.
         threshold = max(settings.evidence_min_similarity, best - settings.evidence_relative_margin)
-        top = [item for item, score in scored if score >= threshold][:MAX_EVIDENCE]
+        top = [item for item, score, _ in scored if score >= threshold][:MAX_EVIDENCE]
+        vectors = {item.ref: vector for item, _, vector in scored}
         log.info(
             "evidence_ranked",
-            scores=[round(score, 3) for _, score in scored],
+            scores=[round(score, 3) for _, score, _ in scored],
             threshold=round(threshold, 3),
             kept=len(top),
         )
-    return {"ranked": _assign_cite_ids(top)}
+    ranked = _assign_cite_ids(top)
+    # Kept for the follow-up citation check, so the evidence is not embedded again.
+    evidence_vectors = {e.cite_id: vectors[e.ref] for e in ranked if e.cite_id and e.ref in vectors}
+    return {"ranked": ranked, "evidence_vectors": evidence_vectors}
    

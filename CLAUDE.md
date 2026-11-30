@@ -41,6 +41,9 @@ All model calls go through `backend/src/app/services/llm.py` (Responses API: `re
 | `OPENAI_MODEL_PLANNER` | `gpt-5.4-mini-2026-03-17` | The planner (chosen by its schema, `RetrievalPlan`), at `OPENAI_REASONING_EFFORT_FAST`. |
 | `OPENAI_MODEL_ANSWER` | `gpt-5.4-2026-03-05` | The answer (`tier="answer"`, passed only by `generate_answer`). |
 | `OPENAI_REASONING_EFFORT_FAST` / `_ANSWER` | `none` / `low` | Both models accept none, low, medium, high, xhigh. |
+| `LLM_TIMEOUT_SECONDS`, `LLM_MAX_RETRIES`, `TURN_TIMEOUT_SECONDS` | `45`, `1`, `150` | Per request, SDK retries, whole question. |
+| `MEMORY_MIN_SIMILARITY`, `MEMORY_CANDIDATE_SIMILARITY`, `MEMORY_DUPLICATE_SIMILARITY`, `EVIDENCE_MIN_SIMILARITY`, `EVIDENCE_RELATIVE_MARGIN` | see `config.py` | Embedding thresholds: re-tune with `scripts/similarity_check.py` when the embedding model changes. |
+| `CITATION_SUPPORT_HIGH`, `CITATION_SUPPORT_LOW`, `CITATION_MEMORY_SUPPORT` | `0.65`, `0` (off), `0.80` | Follow-up citation check (below). Re-check with `scripts/citation_support_check.py` and against the judge on real answers. |
 
 Routing (`agent/router.py`, node `route_question` after `load_context`; it always makes the plan):
 
@@ -50,8 +53,11 @@ Routing (`agent/router.py`, node `route_question` after `load_context`; it alway
 4. Once the question's vector exists, the user's memories are recalled with it while the planner runs (`memory_search` span with `prefetched`). They are used only if the plan needs memory; if they found nothing and the planner wrote a different `memory_query`, `memory_search` recalls again with that query.
 
 After changing the examples, bump their `version` and re-check the thresholds with `scripts/router_check.py` (held-out questions; `--bench` adds counts for `bench/questions.toml`). Never copy benchmark questions into the examples.
-| `LLM_TIMEOUT_SECONDS`, `LLM_MAX_RETRIES`, `TURN_TIMEOUT_SECONDS` | `45`, `1`, `150` | Per request, SDK retries, whole question. |
-| `MEMORY_MIN_SIMILARITY`, `MEMORY_CANDIDATE_SIMILARITY`, `MEMORY_DUPLICATE_SIMILARITY`, `EVIDENCE_MIN_SIMILARITY`, `EVIDENCE_RELATIVE_MARGIN` | see `config.py` | Embedding thresholds: re-tune with `scripts/similarity_check.py` when the embedding model changes. |
+
+Citation check (`agent/citations.py`), in two stages:
+
+1. `quick_check`, in code, sent with the `answer` event: citation ids not in the evidence (`invalid_citation`), and specific facts (numbers, dates, amounts, addresses, months, weekdays) with no citation (`missing_citation`; only when evidence exists and no memories were recalled, since memories are never cited). `check.pending` is true when the follow-up has work.
+2. `final_check`, after the answer is sent (its own trace `citation_check_followup`, linked to `chat_turn`): a cited sentence scoring at least `CITATION_SUPPORT_HIGH` against its cited evidence, with every number and date of the sentence found in that evidence, is supported; an uncited fact scoring at least `CITATION_MEMORY_SUPPORT` against a recalled memory is fine; everything else goes to the LLM judge, which sees only those sentences. The result replaces `metadata.check` of the saved message (`update_message_check`) and is sent as `check_update`. The WebSocket session is free for the next question once the answer is sent. Over HTTP, `/chat` runs both stages before responding.
 
 Rules: never send `temperature` (reasoning models may reject it); keep static instructions in `system` and only variable content in `prompt` (prompt caching); refusals, empty or incomplete output raise `LLMOutputError` (a `ValueError`, which callers already retry or fall back on); every structured-output schema must be valid for strict mode (all fields required, optional ones nullable, no defaults).
 
@@ -99,7 +105,8 @@ The backend accepts a WebSocket only when the page's origin equals its `FRONTEND
 - The access token never reaches the browser. The browser gets a one-time WebSocket ticket from the `getWsTicket()` server action and connects with `?ticket=`.
 - Every server action that touches user data calls `getSession()`.
 - Socket protocol and reconnect rules live in `frontend/src/lib/chat/chat-socket.ts`; keep them in sync with `backend/src/app/api/routes/ws.py` and `backend/src/app/realtime/`.
-- Events of one turn, in order: `started` → `plan` → `answer_delta`* → `answer` → `done`. `error` (with a `code`) can replace the rest at any point. Only ever add event types; never rename or remove one.
+- Events of one turn, in order: `started` → `plan` → `answer_delta`* → `answer` → `check_update`? → `done`. `error` (with a `code`) can replace the rest at any point. Only ever add event types; never rename or remove one.
   - `answer_delta` `{turn_id, text}`: a piece of the answer while the model writes it. The first is sent at once, later ones combined at most every 40 ms (`DELTA_INTERVAL`); together they are the answer text. If `error` follows, the client drops the partial text.
   - `answer`: the full answer with route, sources and citation check. It is what is saved and what history shows, unchanged by streaming.
+  - `check_update` `{turn_id, message_id, check}`: the final citation marks, sent only when `answer.check.pending` was true. After `answer` the next question may already be sent, so events of two turns can interleave; each carries its `turn_id`. A message saved with `pending` that never got its update is shown as not verified.
 - Never log message content in the backend.

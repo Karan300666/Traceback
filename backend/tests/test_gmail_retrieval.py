@@ -221,8 +221,10 @@ def _evidence(ref: str) -> Evidence:
 async def _rank(monkeypatch: pytest.MonkeyPatch, scores: dict[str, float]) -> list[str]:
     items = [_evidence(ref) for ref in scores]
 
-    async def fake_score(question: str, merged: list[Evidence], vector: Any = None) -> list[tuple[Evidence, float]]:
-        return [(item, scores[item.ref]) for item in merged]
+    async def fake_score(
+        question: str, merged: list[Evidence], vector: Any = None
+    ) -> list[tuple[Evidence, float, list[float]]]:
+        return [(item, scores[item.ref], [scores[item.ref]]) for item in merged]
 
     monkeypatch.setattr(retrieval, "_score", fake_score)
     result: dict[str, Any] = await retrieval.rank_results({"question": "q", "merged": items})  # type: ignore[typeddict-item]
@@ -269,7 +271,7 @@ async def test_ranking_embeds_all_items_in_one_call_with_the_question(monkeypatc
     scored = await retrieval._score("q", items)
 
     assert fake.calls == [["q", "close\n", "far\n", "other\n"]]  # one request, question first
-    assert [round(score, 3) for _, score in scored] == [1.0, 0.0, 0.0]
+    assert [round(score, 3) for _, score, _ in scored] == [1.0, 0.0, 0.0]
 
 
 async def test_ranking_reuses_the_routers_question_vector(monkeypatch: pytest.MonkeyPatch) -> None:

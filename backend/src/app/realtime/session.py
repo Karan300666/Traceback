@@ -1,5 +1,6 @@
 import asyncio
 import uuid
+from collections.abc import Coroutine
 from typing import Any
 
 from fastapi import WebSocket
@@ -7,6 +8,16 @@ from fastapi import WebSocket
 from app.realtime.turn import QueuedAsk, run_turn
 
 CLOSE_REPLACED = 4001
+
+# Work that runs after an answer was sent (follow-up citation check, "done", job enqueue).
+# Kept here so the tasks are not garbage-collected; not counted as "busy".
+_after_answer_tasks: set[asyncio.Task[None]] = set()
+
+
+def _spawn_after_answer(work: Coroutine[Any, Any, None]) -> None:
+    task = asyncio.create_task(work)
+    _after_answer_tasks.add(task)
+    task.add_done_callback(_after_answer_tasks.discard)
 
 
 class UserSession:
@@ -40,7 +51,8 @@ class UserSession:
 
     async def _run(self, item: QueuedAsk) -> None:
         try:
-            await run_turn(self.user_id, item, self.emit)
+            # Busy only until the answer is sent: the follow-up check runs on its own.
+            await run_turn(self.user_id, item, self.emit, _spawn_after_answer)
         finally:
             self.worker = None
             _cleanup(self)

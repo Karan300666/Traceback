@@ -50,6 +50,16 @@ class Settings(BaseSettings):
     # Tune with scripts/router_check.py. Set 2026-11-30 on 48 held-out questions: general
     # questions score low against any examples (0.20-0.43), so the margin does the work; every
     # wrong route there had a margin under 0.04, and 0.08 accepted 30 with none wrong.
+    # Follow-up citation check (agent/citations.py): a cited sentence at or above HIGH (with its
+    # numbers/dates in the evidence) is supported, below LOW its citation is weak, in between
+    # the LLM judge decides. An uncited fact at or above MEMORY_SUPPORT against a recalled
+    # memory needs no citation. Checked 2026-11-30 (scripts/citation_support_check.py, and 31
+    # cited sentences of real answers against the judge): all 10 sentences at or above 0.65
+    # were confirmed by the judge; supported sentences scored as low as 0.26, overlapping
+    # unrelated ones (0.17-0.30), so LOW is 0: nothing is marked weak without the judge.
+    citation_support_high: float = 0.65
+    citation_support_low: float = 0.0
+    citation_memory_support: float = 0.80
     # Search results are reused for this long, per user and identical search (0 turns it off).
     search_cache_ttl_seconds: int = 60
     router_min_similarity: float = 0.25

@@ -10,11 +10,15 @@ import logfire
 import pytest
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
+from sqlalchemy import select
 
-from app.agent.citations import AnswerCheck
+from app.agent.citations import AnswerCheck, CitationIssue, SentenceCheck, quick_check
+from app.agent.evidence import Evidence
 from app.agent.plan import RetrievalPlan, Route, SearchStep, Source, TimeRange
 from app.agent.tracing import source_of, traced
 from app.core import turn_trace
+from app.db.models import Message, MessageRole
+from app.db.session import SessionLocal
 from app.jobs.tasks import traced_job
 from app.realtime import turn
 from app.realtime.turn import QueuedAsk, run_turn
@@ -272,3 +276,117 @@ async def test_failure_after_streaming_started_sends_an_error_and_no_answer(
 
     assert [e["type"] for e in events] == ["started", "plan", "answer_delta", "answer_delta", "error"]
     assert events[-1]["code"] == "run_failed"  # the client drops the partial text
+
+
+# ---------- the follow-up citation check after the answer ----------
+
+LAUNCH = Evidence(ref="gmail:1", source=Source.GMAIL, title="Launch", snippet="Friday", url="https://mail.google.com/1",
+                  author=None, timestamp=None, cite_id="GMAIL-1")
+SENTENCE = "Project Zephyr launches on 3 March [GMAIL-1]."
+
+
+class PendingCheckGraph:
+    """Answers with a cited sentence, so the instant check leaves work for the follow-up."""
+
+    async def astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        yield ("updates", {"route_question": {"plan": PLAN, "plan_source": "planner"}})
+        yield ("updates", {"rank_results": {"ranked": [LAUNCH], "evidence_vectors": {"GMAIL-1": [1.0, 0.0]}}})
+        yield ("updates", {"generate_answer": {"answer": SENTENCE}})
+        yield ("updates", {"check_citations": {"citation_check": quick_check([SENTENCE], [LAUNCH], [])}})
+
+
+WEAK_CHECK = AnswerCheck(
+    checked=True, pending=False,
+    sentences=[SentenceCheck(text=SENTENCE, verified=False, issues=[CitationIssue.WEAK])],
+)
+
+
+@pytest.fixture
+def pending_turn(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The agent and the follow-up check replaced; returns the order of events and jobs."""
+    order: list[str] = []
+    monkeypatch.setattr(turn, "graph", PendingCheckGraph())
+
+    async def fake_final(quick: AnswerCheck, ranked: Any, memories: Any, vectors: Any) -> AnswerCheck:
+        assert quick.pending and vectors == {"GMAIL-1": [1.0, 0.0]}
+        return WEAK_CHECK
+
+    async def fake_enqueue(*args: Any) -> None:
+        order.append("enqueue")
+
+    monkeypatch.setattr(turn.citations, "final_check", fake_final)
+    monkeypatch.setattr(turn, "enqueue_turn_followups", fake_enqueue)
+    return order
+
+
+async def _saved_check(conversation_id: str) -> dict[str, Any]:
+    async with SessionLocal() as session:
+        meta = (await session.execute(
+            select(Message.meta).where(Message.conversation_id == uuid.UUID(conversation_id),
+                                       Message.role == MessageRole.ASSISTANT)
+        )).scalar_one()
+    return dict(meta["check"])
+
+
+async def test_check_update_follows_the_answer_and_replaces_the_saved_marks(
+    make_user: MakeUser, pending_turn: list[str], capfire: CaptureLogfire
+) -> None:
+    user = await make_user()
+    events: list[dict[str, Any]] = []
+
+    async def emit(event: dict[str, Any]) -> None:
+        events.append(event)
+        pending_turn.append(event["type"])
+
+    await run_turn(user, QueuedAsk(turn_id="t9", question=QUESTION, conversation_id=None), emit)
+
+    assert pending_turn == ["started", "plan", "answer", "check_update", "done", "enqueue"]
+    answer = next(e for e in events if e["type"] == "answer")
+    update = next(e for e in events if e["type"] == "check_update")
+    assert answer["check"]["pending"] is True  # instant marks, more to come
+    assert update["message_id"] == answer["message_id"] and update["turn_id"] == "t9"
+    assert update["check"] == WEAK_CHECK.model_dump(mode="json")
+    assert await _saved_check(answer["conversation_id"]) == WEAK_CHECK.model_dump(mode="json")
+
+    # The follow-up is its own trace, linked to the turn, and not part of the reply time.
+    (chat_turn,) = _spans(capfire, "chat_turn")
+    (followup,) = _spans(capfire, "citation_check_followup")
+    assert followup.context.trace_id != chat_turn.context.trace_id
+    assert [link.context.span_id for link in followup.links] == [chat_turn.context.span_id]
+    assert "Zephyr" not in _all_attribute_text(capfire)
+
+
+async def test_the_next_question_need_not_wait_for_the_follow_up(
+    make_user: MakeUser, pending_turn: list[str]
+) -> None:
+    user = await make_user()
+    later: list[Any] = []
+
+    async def emit(event: dict[str, Any]) -> None:
+        pending_turn.append(event["type"])
+
+    await run_turn(user, QueuedAsk(turn_id="t10", question=QUESTION, conversation_id=None), emit, later.append)
+
+    assert pending_turn == ["started", "plan", "answer"]  # run_turn returned: the user is free
+    await later[0]
+    assert pending_turn[3:] == ["check_update", "done", "enqueue"]
+
+
+async def test_failed_follow_up_sends_the_instant_marks_as_unchecked(
+    make_user: MakeUser, pending_turn: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*args: Any) -> AnswerCheck:
+        raise RuntimeError("embeddings down")
+
+    monkeypatch.setattr(turn.citations, "final_check", broken)
+    user = await make_user()
+    events: list[dict[str, Any]] = []
+
+    async def emit(event: dict[str, Any]) -> None:
+        events.append(event)
+
+    await run_turn(user, QueuedAsk(turn_id="t11", question=QUESTION, conversation_id=None), emit)
+
+    update = next(e for e in events if e["type"] == "check_update")
+    assert update["check"]["checked"] is False and update["check"]["pending"] is False
+    assert [e["type"] for e in events][-2:] == ["check_update", "done"]

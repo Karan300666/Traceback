@@ -10,7 +10,9 @@ from app.core import turn_trace
 from app.db.models import MessageRole
 from app.jobs.enqueue import enqueue_turn_followups
 from app.realtime.turn import (
+    Followups,
     evidence_counts,
+    final_check_for,
     graph_input_for,
     remove_failed_question,
     run_graph,
@@ -47,7 +49,14 @@ async def chat(
             result = await run_graph(graph_input_for(user_id, body.question, start), plan_ready)
             answer = result["answer"]
             sources = result.get("sources", [])
-            meta = TurnMetadata.build(result["plan"], sources, result["citation_check"])
+            check = result["citation_check"]
+            if check.pending:  # no check_update over HTTP: finish the check before responding
+                check = await final_check_for(
+                    Followups(conversation_id, user_message_id, user_message_id, check=check,
+                              ranked=result.get("ranked", []), memories=result.get("memories", []),
+                              evidence_vectors=result.get("evidence_vectors", {}))
+                )
+            meta = TurnMetadata.build(result["plan"], sources, check)
             assistant_message_id = await conversations.add_message(
                 conversation_id, MessageRole.ASSISTANT, answer, meta.to_json()
             )

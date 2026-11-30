@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 import logfire
 from opentelemetry import context as otel_context
@@ -96,6 +96,10 @@ class ChatTurn:
                 "route_decided_by": decided_by,
             }
         )
+
+    def span_context(self) -> trace.SpanContext | None:
+        """For linking work done after the answer (its own trace) back to this turn."""
+        return self._span.get_span_context()
 
     def first_token_sent(self) -> None:
         """The first piece of the answer went out (streamed turns only)."""
@@ -191,3 +195,17 @@ def record_rate_limited(turn_id: str, transport: Transport, *, new_trace: bool =
     """A question refused by our own rate limit: a zero-length chat_turn, so it is still counted."""
     with chat_turn(turn_id, transport, now(), new_trace=new_trace) as turn:
         turn.failed("rate_limited", "rate_limited")
+
+
+@contextmanager
+def followup_span(name: str, link: trace.SpanContext | None, **attributes: Any) -> Iterator[logfire.LogfireSpan]:
+    """Work done after the answer was sent (the follow-up citation check): a trace of its own,
+    linked to the chat_turn it belongs to, so it never adds to the reply time."""
+    links = [(link, {"link.reason": "after_answer"})] if link is not None and link.is_valid else []
+    token = otel_context.attach(otel_context.Context())
+    try:
+        with logfire.span(name, _span_name=name, _links=links, **attributes) as span:
+            yield span
+    finally:
+        otel_context.detach(token)
+

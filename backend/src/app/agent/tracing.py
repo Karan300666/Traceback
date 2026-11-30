@@ -47,6 +47,7 @@ def summarize_update(update: dict[str, Any]) -> dict[str, Any]:
         out["citations_checked"] = check.checked
         out["sentences"] = len(check.sentences)
         out["sentences_flagged"] = sum(not s.verified for s in check.sentences)
+        out["citations_pending"] = check.pending
     return out
 
 

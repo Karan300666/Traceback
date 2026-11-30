@@ -11,6 +11,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from app.agent import citations
 from app.agent.citations import JudgeResult
+from app.agent.evidence import Evidence
 from app.agent.nodes import planner
 from app.agent.plan import RetrievalPlan, Route, Source
 from app.core.config import get_settings
@@ -203,8 +204,16 @@ async def test_planner_still_falls_back_when_the_model_refuses(fake: FakeClient)
 
 async def test_citation_judge_marks_unchecked_when_the_model_fails(fake: FakeClient) -> None:
     fake.response = _response(parsed=None)
-    result = await citations.check_answer(["A claim. [GMAIL-1]"], [], [])
-    assert result.checked is False
+    evidence = Evidence(ref="gmail:1", source=Source.GMAIL, title="t", snippet="s", url="https://x",
+                        author=None, timestamp=None, cite_id="GMAIL-1")
+    quick = citations.quick_check(["A claim. [GMAIL-1]"], [evidence], [])
+    assert quick.pending  # the cited sentence needs the follow-up check
+
+    # No stored vector for GMAIL-1: borderline, so the judge is asked, and it fails.
+    result = await citations.final_check(quick, [evidence], [], {})
+
+    assert result.checked is False and result.pending is False
+    assert result.sentences[0].verified  # no mark without a verdict
 
 
 # ---------- embeddings ----------

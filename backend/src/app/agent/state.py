@@ -22,6 +22,7 @@ class AgentState(TypedDict, total=False):
     errors: Annotated[list[str], operator.add]
     merged: list[Evidence]
     ranked: list[Evidence]
+    evidence_vectors: dict[str, list[float]]  # cite_id -> vector, for the follow-up check
     answer: str
     sources: list[Evidence]
     memories: list[str]
