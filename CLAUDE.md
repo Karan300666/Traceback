@@ -100,7 +100,7 @@ The backend accepts a WebSocket only when the page's origin equals its `FRONTEND
 
 ## Chat rules
 
-- Database round trips dominate reply time when the database is remote (about 300 ms each to Neon from a dev machine). The pool has no pre-ping (`pool_recycle=240` instead). Use `SingleStatementSession` (autocommit, one round trip) for a single read or a single atomic write; use `SessionLocal` when several statements must succeed together. A turn's setup is one statement (`conversations.start_turn`: ownership check, question insert, summary, recent messages, connected sources), and so is saving a message (`add_message`).
+- Database round trips dominate reply time when the database is remote (about 300 ms each to Neon from a dev machine). Opening a connection costs seconds (TCP, TLS, authentication), so pooled connections are kept: no pre-ping and no timed recycling; a connection idle for `IDLE_PING_SECONDS` (30) is pinged at checkout and replaced if dead. pgvector's type ids are looked up once per process, not on every new connection. Use `SingleStatementSession` (autocommit, one round trip) for a single read or a single atomic write; use `SessionLocal` when several statements must succeed together. A turn's setup is one statement (`conversations.start_turn`: ownership check, question insert, summary, recent messages, connected sources), and so is saving a message (`add_message`).
 
 - The access token never reaches the browser. The browser gets a one-time WebSocket ticket from the `getWsTicket()` server action and connects with `?ticket=`.
 - Every server action that touches user data calls `getSession()`.
