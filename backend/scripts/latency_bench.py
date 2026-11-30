@@ -46,16 +46,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import structlog
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 
-from app.agent.router import example_index
 from app.core import turn_trace
 from app.core.config import get_settings
 from app.core.observability import setup_observability
 from app.db.models import Conversation, User
 from app.db.session import SessionLocal, engine
 from app.realtime import turn
-from app.services import connections, conversations, search_cache
+from app.services import connections, conversations
+from app.services.embeddings import embed_query
+
+try:  # not in older versions of the code: the same script also benchmarks those
+    from app.agent.router import example_index
+except ImportError:
+    example_index = None  # type: ignore[assignment]
+try:
+    from app.services import search_cache
+except ImportError:
+    search_cache = None  # type: ignore[assignment]
 
 BENCH_DIR = Path(__file__).resolve().parent.parent / "bench"
 LEDGER = BENCH_DIR / "created_conversations.json"
@@ -77,7 +86,12 @@ class Result:
     reasoning_tokens: int
     embedding_tokens: int
     llm_calls: int
-    cost_usd: float
+    cost_usd: float  # chat_turn's total (calls made before the answer was sent)
+    # From the OpenAI spans: every call for this question, including the follow-up check after
+    # the answer. Works on older code too. The number to compare between versions.
+    total_input_tokens: int
+    total_output_tokens: int
+    total_cost_usd: float
     # Per step, from the same spans Logfire gets: total ms per span name (a step that runs
     # several times, like fetch_source, is summed; "openai answer" etc. are the model calls).
     spans_ms: dict[str, int]
@@ -144,11 +158,18 @@ class SpanTimes(SpanProcessor):
 
     def __init__(self) -> None:
         self.totals: dict[str, int] = {}
+        self.usage = {"input_tokens": 0.0, "output_tokens": 0.0, "estimated_cost_usd": 0.0}
 
     def on_end(self, span: ReadableSpan) -> None:
         name = span.name
-        if (span.attributes or {}).get("logfire.span_type") == "pending_span":
+        attributes = span.attributes or {}
+        if attributes.get("logfire.span_type") == "pending_span":
             return
+        if name.startswith("openai "):
+            for key in self.usage:
+                value = attributes.get(key)
+                if isinstance(value, int | float):
+                    self.usage[key] += value
         if name == "fetch_source":
             key = f"fetch_source {(span.attributes or {}).get('source')}"  # one per source
         elif name in NODE_SPANS:
@@ -161,9 +182,10 @@ class SpanTimes(SpanProcessor):
         if span.start_time is not None and span.end_time is not None:
             self.totals[key] = self.totals.get(key, 0) + round((span.end_time - span.start_time) / 1e6)
 
-    def take(self) -> dict[str, int]:
+    def take(self) -> tuple[dict[str, int], dict[str, float]]:
         totals, self.totals = self.totals, {}
-        return totals
+        usage, self.usage = self.usage, {key: 0.0 for key in self.usage}
+        return totals, usage
 
 
 SPANS = SpanTimes()
@@ -222,7 +244,10 @@ async def run_one(
     SPANS.take()
     with _capture_turn(turns):
         await turn.run_turn(user_id, item, emit)
-    usage = turns[0].usage if turns else turn_trace.TurnUsage()
+    chat_turn = turns[0] if turns else None
+    # Older code has no ChatTurn.usage or cost_usd: read what exists.
+    usage = getattr(chat_turn, "usage", None) or getattr(chat_turn, "_usage", None) or turn_trace.TurnUsage()
+    spans_ms, span_usage = SPANS.take()
     return Result(
         type=kind,
         index=index,
@@ -237,8 +262,11 @@ async def run_one(
         reasoning_tokens=usage.reasoning_tokens,
         embedding_tokens=usage.embedding_tokens,
         llm_calls=usage.llm_calls,
-        cost_usd=round(usage.cost_usd, 6),
-        spans_ms=SPANS.take(),
+        cost_usd=round(getattr(usage, "cost_usd", 0.0), 6),
+        total_input_tokens=int(span_usage["input_tokens"]),
+        total_output_tokens=int(span_usage["output_tokens"]),
+        total_cost_usd=round(span_usage["estimated_cost_usd"], 6),
+        spans_ms=spans_ms,
     )
 
 
@@ -283,6 +311,9 @@ def summarize(results: list[Result]) -> dict[str, dict[str, Any]]:
             "avg_embedding_tokens": round(sum(r.embedding_tokens for r in ok) / n),
             "avg_llm_calls": round(sum(r.llm_calls for r in ok) / n, 2),
             "avg_cost_usd": round(sum(r.cost_usd for r in ok) / n, 6),
+            "avg_total_input_tokens": round(sum(r.total_input_tokens for r in ok) / n),
+            "avg_total_output_tokens": round(sum(r.total_output_tokens for r in ok) / n),
+            "avg_total_cost_usd": round(sum(r.total_cost_usd for r in ok) / n, 6),
             "step_p50_ms": step_medians(ok),
         }
     return summary
@@ -306,15 +337,53 @@ def print_summary(summary: dict[str, dict[str, Any]]) -> None:
         print(f"{'':<19}step p50: {steps}")
 
 
-def load_questions(path: Path, types: list[str], per_type: int) -> dict[str, list[str]]:
+def load_questions(path: Path, types: list[str], per_type: int, offset: int = 0) -> dict[str, list[str]]:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     questions: dict[str, list[str]] = {}
     for kind in types:
         items = [str(q).strip() for q in data.get(kind, []) if str(q).strip()]
-        if len(items) < per_type:
-            raise SystemExit(f"{path.name}: '{kind}' has {len(items)} questions, need {per_type}")
-        questions[kind] = items[:per_type]
+        if len(items) < offset + per_type:
+            raise SystemExit(f"{path.name}: '{kind}' has {len(items)} questions, need {offset + per_type}")
+        questions[kind] = items[offset:offset + per_type]
     return questions
+
+
+def _load_label(results_dir: Path, label: str) -> list[Result]:
+    rows: list[Result] = []
+    for path in sorted(results_dir.glob(f"results-{label}-*.json")):
+        rows += [Result(**row) for row in json.loads(path.read_text(encoding="utf-8"))["results"]]
+    if not rows:
+        raise SystemExit(f"no results for label {label!r} in {results_dir}")
+    return rows
+
+
+def compare(results_dir: Path, before_label: str, after_label: str) -> int:
+    """Before/after per question type, from all results files of the two labels."""
+    before, after = summarize(_load_label(results_dir, before_label)), summarize(_load_label(results_dir, after_label))
+    print(f"before = {before_label}, after = {after_label}; times in seconds, p50 / p95\n")
+    print(f"{'type':<12}{'':<7}{'n':>4}{'first token':>17}{'full answer':>17}{'in tok':>8}{'out tok':>9}{'cost':>10}")
+    for kind in before:
+        for name, s in (("before", before[kind]), ("after", after.get(kind))):
+            if s is None:
+                continue
+            print(f"{kind if name == 'before' else '':<12}{name:<7}{s['answered']:>4}"
+                  f"{_fmt(s['ttft_p50_ms']):>8} /{_fmt(s['ttft_p95_ms']):>7}"
+                  f"{_fmt(s['answer_p50_ms']):>8} /{_fmt(s['answer_p95_ms']):>7}"
+                  f"{s['avg_total_input_tokens']:>8}{s['avg_total_output_tokens']:>9}"
+                  f"{'$' + format(s['avg_total_cost_usd'], '.5f'):>10}")
+    return 0
+
+
+async def warm_up() -> None:
+    """Open what a running API server already has open: a few pooled database connections and
+    the HTTPS connection to OpenAI. Otherwise the first question of each run pays for them."""
+
+    async def ping() -> None:
+        async with SessionLocal() as session:
+            await session.execute(text("select 1"))
+
+    await asyncio.gather(*(ping() for _ in range(3)))
+    await embed_query("warm-up")
 
 
 def _quiet_console() -> None:
@@ -343,9 +412,13 @@ async def find_user(email: str) -> uuid.UUID:
 
 async def main() -> int:
     parser = argparse.ArgumentParser(description="Reply-latency benchmark (dev only).")
-    parser.add_argument("--email", required=True, help="the existing user to run as")
+    parser.add_argument("--email", help="the existing user to run as")
     parser.add_argument("--questions", type=Path, default=BENCH_DIR / "questions.toml")
     parser.add_argument("--per-type", type=int, default=10)
+    parser.add_argument("--offset", type=int, default=0, help="skip this many questions of each type")
+    parser.add_argument("--results-dir", type=Path, default=BENCH_DIR)
+    parser.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"),
+                        help="print before/after for two labels (all their results files) and exit")
     parser.add_argument("--types", nargs="+", choices=TYPES, default=list(TYPES))
     parser.add_argument("--label", default="run", help="name for the results file, e.g. baseline")
     parser.add_argument("--cleanup", action="store_true", help="only delete leftovers of earlier runs")
@@ -354,6 +427,10 @@ async def main() -> int:
                              "measures a follow-up that can reuse cached search results")
     args = parser.parse_args()
 
+    if args.compare:
+        return compare(args.results_dir, *args.compare)
+    if not args.email:
+        parser.error("--email is required")
     settings = get_settings()
     if "production" in {settings.environment.strip().lower(), os.environ.get("ENV", "").strip().lower()}:
         print("refusing to run: the environment is production.")
@@ -368,12 +445,14 @@ async def main() -> int:
             print(f"Deleted {await cleanup(user_id)} benchmark conversations.")
             return 0
 
-        questions = load_questions(args.questions, args.types, args.per_type)
+        questions = load_questions(args.questions, args.types, args.per_type, args.offset)
         print(f"Connected sources: {', '.join(await connections.connected_sources(user_id)) or '(none)'}")
         run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
         run_tag = f"[bench {run_id}]"
         turn.enqueue_turn_followups = _no_followups  # type: ignore[assignment]
-        await example_index()  # the API warms the router at startup; so does the benchmark
+        if example_index is not None:
+            await example_index()  # the API warms the router at startup; so does the benchmark
+        await warm_up()
 
         results: list[Result] = []
         try:
@@ -381,12 +460,13 @@ async def main() -> int:
             for index in range(args.per_type):
                 for kind in args.types:
                     # Fresh searches: nothing cached from an earlier question or run.
-                    await search_cache.purge(user_id)
-                    result = await run_one(user_id, run_tag, kind, index + 1, questions[kind][index])
+                    if search_cache is not None:
+                        await search_cache.purge(user_id)
+                    result = await run_one(user_id, run_tag, kind, args.offset + index + 1, questions[kind][index])
                     runs = [result]
                     if args.ask_twice:
                         conversation_id = uuid.UUID(_read_ledger()[run_tag][-1])
-                        runs.append(await run_one(user_id, run_tag, f"{kind}_repeat", index + 1,
+                        runs.append(await run_one(user_id, run_tag, f"{kind}_repeat", args.offset + index + 1,
                                                   questions[kind][index], conversation_id))
                     for r in runs:
                         results.append(r)
@@ -399,7 +479,8 @@ async def main() -> int:
 
         summary = summarize(results)
         print_summary(summary)
-        out = BENCH_DIR / f"results-{args.label}-{run_id}.json"
+        args.results_dir.mkdir(exist_ok=True)
+        out = args.results_dir / f"results-{args.label}-{run_id}.json"
         out.write_text(
             json.dumps(
                 {
@@ -418,7 +499,7 @@ async def main() -> int:
             ),
             encoding="utf-8",
         )
-        print(f"\nSaved {out.relative_to(BENCH_DIR.parent)}")
+        print(f"\nSaved {out}")
     finally:
         await engine.dispose()
     return 0
