@@ -1,0 +1,15 @@
+# The fake workspace the evaluation runs against. Everything here is invented: Halden Labs,
+# Project Kestrel, the people and the domains (*.example) do not exist.
+#
+# The user is Dana Whitfield, product manager for Kestrel (see memories.yaml).
+# "now" is frozen so time filters ("last 7 days") and the planner's date never drift.
+now: "2026-11-20T17:00:00Z"
+
+# Jira users (display names); the fake API derives account ids from them.
+people:
+  - Dana Whitfield
+  - Priya Raman
+  - Marcus Bell
+  - Lena Kowalski
+  - Tom Asante
+  - Rhea Malik

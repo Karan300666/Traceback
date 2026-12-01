@@ -10,7 +10,7 @@ import pytest
 
 from app.agent.evidence import Evidence
 from app.agent.nodes import retrieval
-from app.agent.plan import SearchStep, Source, TimeRange
+from app.agent.plan import RetrievalPlan, Route, SearchStep, Source, TimeRange
 from app.tools import gmail
 from app.tools.gmail import MAX_BODY_CHARS, body_text, build_query_plan
 
@@ -214,20 +214,24 @@ def test_long_bodies_are_truncated() -> None:
 
 
 def _evidence(ref: str) -> Evidence:
-    return Evidence(ref=ref, source=Source.GMAIL, title=ref, snippet="", url="https://mail.google.com/x",
+    source = Source(ref.split(":")[0]) if ":" in ref else Source.GMAIL
+    return Evidence(ref=ref, source=source, title=ref, snippet="", url="https://mail.google.com/x",
                     author=None, timestamp=datetime(2026, 1, 1, tzinfo=UTC))
 
 
-async def _rank(monkeypatch: pytest.MonkeyPatch, scores: dict[str, float]) -> list[str]:
+async def _rank(monkeypatch: pytest.MonkeyPatch, scores: dict[str, float], plan: Any = None) -> list[str]:
     items = [_evidence(ref) for ref in scores]
 
     async def fake_score(
-        question: str, merged: list[Evidence], vector: Any = None
+        question: str, merged: list[Evidence], vector: Any = None, searches: Any = ()
     ) -> list[tuple[Evidence, float, list[float]]]:
         return [(item, scores[item.ref], [scores[item.ref]]) for item in merged]
 
     monkeypatch.setattr(retrieval, "_score", fake_score)
-    result: dict[str, Any] = await retrieval.rank_results({"question": "q", "merged": items})  # type: ignore[typeddict-item]
+    state: dict[str, Any] = {"question": "q", "merged": items}
+    if plan is not None:
+        state["plan"] = plan
+    result: dict[str, Any] = await retrieval.rank_results(state)  # type: ignore[arg-type]
     return [e.ref for e in result["ranked"]]
 
 
@@ -253,6 +257,55 @@ async def test_real_world_moderate_scores_are_kept(monkeypatch: pytest.MonkeyPat
     assert await _rank(monkeypatch, scores) == ["e1", "e2", "e3", "e4", "e5", "e6"]
 
 
+async def test_each_source_keeps_its_best_item_when_close_enough(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Two-part question: the Notion page matches best, the email about the second part less so.
+    kept = await _rank(monkeypatch, {"notion:budget": 0.62, "gmail:approval": 0.40, "gmail:other": 0.35})
+    assert kept == ["notion:budget", "gmail:approval"]
+    # Too far below the best (more than twice the margin): still dropped.
+    assert await _rank(monkeypatch, {"notion:budget": 0.80, "gmail:approval": 0.45}) == ["notion:budget"]
+
+
+async def test_an_issue_named_by_key_is_always_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    plan = RetrievalPlan(route=Route.EXTERNAL, steps=[SearchStep(
+        source=Source.JIRA, keywords=["KST-118"], status=None, person=None, time_range=TimeRange.ANY)],
+        memory_query=None, reasoning="ticket by key")
+    kept = await _rank(monkeypatch, {"gmail:a": 0.70, "gmail:b": 0.66, "jira:KST-118": 0.20}, plan)
+    assert kept == ["gmail:a", "gmail:b", "jira:KST-118"]
+
+
+def _with_text(ref: str, text: str) -> Evidence:
+    return _evidence(ref).model_copy(update={"title": ref, "snippet": text})
+
+
+async def test_an_item_with_every_search_word_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    # "Any launch blockers left?": the checklist sounds most like the question; the blockers
+    # themselves are titled after their problem, but they contain every search word.
+    items = [_with_text("jira:checklist", "open launch blockers"), _with_text("jira:blocker", "Launch blocker. Session ID"),
+             _with_text("jira:other", "Launch party")]
+    scores = {"jira:checklist": 0.60, "jira:blocker": 0.30, "jira:other": 0.29}
+
+    async def fake_score(question: str, merged: list[Evidence], vector: Any = None,
+                         searches: Any = ()) -> list[tuple[Evidence, float, list[float]]]:
+        return [(item, scores[item.ref], [0.0]) for item in merged]
+
+    monkeypatch.setattr(retrieval, "_score", fake_score)
+    plan = RetrievalPlan(route=Route.EXTERNAL, memory_query=None, reasoning="x", steps=[SearchStep(
+        source=Source.JIRA, keywords=["blocker", "launch"], status=None, person=None, time_range=TimeRange.ANY)])
+    result: dict[str, Any] = await retrieval.rank_results(
+        {"question": "q", "merged": items, "plan": plan})  # type: ignore[typeddict-item]
+    assert [e.ref for e in result["ranked"]] == ["jira:checklist", "jira:blocker"]
+
+
+async def test_items_are_also_compared_with_the_search_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A follow-up ("are there tickets for them?") names its topic only in the planner's keywords.
+    fake = FakeEmbeddings(monkeypatch)
+    items = [_evidence("jira:close").model_copy(update={"title": "close"}),
+             _evidence("gmail:close").model_copy(update={"title": "close"})]
+    scored = await retrieval._score("tickets?", items, [0.0, 1.0], [(Source.JIRA, "close")])
+    assert fake.calls == [["close", "close\n", "close\n"]]  # one request: search words, then items
+    assert [round(score, 3) for _, score, _ in scored] == [1.0, 0.0]  # only for its own source
+
+
 class FakeEmbeddings:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: list[list[str]] = []
@@ -261,7 +314,7 @@ class FakeEmbeddings:
     async def embed_many(self, texts: list[str], kind: str = "document") -> list[list[float]]:
         self.calls.append(list(texts))
         # The question and an item titled "close" point along x; anything else along y.
-        return [[1.0, 0.0] if t in ("q", "close\n") else [0.0, 1.0] for t in texts]
+        return [[1.0, 0.0] if t in ("q", "close", "close\n") else [0.0, 1.0] for t in texts]
 
 
 async def test_ranking_embeds_all_items_in_one_call_with_the_question(monkeypatch: pytest.MonkeyPatch) -> None:

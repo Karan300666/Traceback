@@ -8,7 +8,7 @@
 #   uv run python scripts/router_check.py
 # Keep the held-out questions in scripts/router_check.py and the benchmark questions out of
 # this file, or the check measures nothing.
-version = 1
+version = 2
 
 small_talk = [
   "hey, how's your day going?",
@@ -77,6 +77,12 @@ needs_search = [
   "Find the invoice from our cloud provider.",
   "What's the latest update on the onboarding project?",
   "Which issues did Alex close last week?",
+  # Progress on the user's own work, often under a shorthand only they use: never general.
+  "How is the billing revamp going?",
+  "Any progress on the API latency work?",
+  "Where are we with the SSO rollout?",
+  "How's the CRM migration coming along?",
+  "Is the checkout redesign on track?",
 ]
 
 needs_memory = [

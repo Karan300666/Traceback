@@ -1,0 +1,28 @@
+# Long-term memories of the fake user (Dana Whitfield). eval/run.py stores them, with real
+# embeddings, for a throwaway user that is deleted at the end of the run.
+# type: role, project, preference or alias (app.db.models.MemoryType).
+
+- type: role
+  text: User is Dana Whitfield, product manager for Kestrel, Halden Labs' new customer portal
+- type: role
+  text: User's manager is Ines Duarte, VP Product
+- type: role
+  text: Olivia Grant at Brightline Logistics is the user's main customer contact
+- type: preference
+  text: User is based in Lisbon and works 9:00 to 17:00 Lisbon time
+- type: preference
+  text: User holds weekly one-to-ones with Priya Raman on Thursdays
+- type: preference
+  text: User prefers short answers with bullet points
+- type: preference
+  text: User is vegetarian
+- type: project
+  text: User is on vacation from December 22 to January 4
+- type: project
+  text: User's Q4 goal is to get Kestrel's NPS above 40
+- type: project
+  text: User's top priority for December is a smooth Brightline pilot
+- type: alias
+  text: KP is the user's shorthand for the Kestrel portal
+- type: alias
+  text: Brightline means Brightline Logistics, the Kestrel pilot customer

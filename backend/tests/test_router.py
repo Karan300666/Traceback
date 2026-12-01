@@ -10,7 +10,7 @@ import pytest
 from app.agent.citations import JudgeResult
 from app.agent.graph import graph
 from app.agent.nodes import retrieval, route
-from app.agent.plan import RetrievalPlan, Route
+from app.agent.plan import RetrievalPlan, Route, SearchStep, Source, TimeRange
 from app.agent.router import (
     ExampleIndex,
     RouteDecision,
@@ -319,6 +319,21 @@ async def test_prefetched_memories_are_not_used_when_the_plan_needs_none(
 
     assert result["plan"].route == Route.NO_RETRIEVAL
     assert "memories" not in result
+
+
+async def test_a_search_only_plan_still_gets_relevant_prefetched_memories(
+    fake_llm: FakeLLM, router_vectors: FakeRouterEmbeddings, fake_recall: FakeRecall
+) -> None:
+    router_vectors.vector = [0.0, 0.62, 0.6, 0.0]
+    fake_llm.plan = RetrievalPlan(reasoning="Search mail.", route=Route.EXTERNAL, memory_query=None,
+                                  steps=[SearchStep(source=Source.JIRA, keywords=["one-to-one"], status=None,
+                                                    person=None, time_range=TimeRange.ANY)])
+    fake_recall.results = [["User meets Priya on Thursdays"]]
+    result = await graph.ainvoke(_ask("Which day is my one-to-one?"))
+
+    assert result["plan"].route == Route.EXTERNAL
+    assert result["memories"] == ["[role] User meets Priya on Thursdays"]
+    assert len(fake_recall.calls) == 1  # the prefetch only: memory_search did not run
 
 
 async def test_router_failure_falls_back_to_the_planner(

@@ -35,7 +35,9 @@ def route_after_plan(state: AgentState) -> list[Send] | str:
         )
     if plan.route in (Route.EXTERNAL, Route.BOTH):
         sends.extend(
-            Send("fetch_source", {"step": step, "user_id": state["user_id"]})
+            # The question's vector lets Notion pick among pages its title search cannot tell apart.
+            Send("fetch_source", {"step": step, "user_id": state["user_id"],
+                                  "question_vector": state.get("question_vector")})
             for step in plan.steps
         )
     return sends or "generate_answer"

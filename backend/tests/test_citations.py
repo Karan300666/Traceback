@@ -12,9 +12,11 @@ from app.agent.citations import (
     JudgeResult,
     SentenceVerdict,
     details_found,
+    extract_cite_ids,
     final_check,
     looks_factual,
     quick_check,
+    split_sentences,
 )
 from app.agent.evidence import Evidence
 from app.agent.plan import Source
@@ -66,6 +68,27 @@ def test_with_memories_uncited_facts_wait_for_the_follow_up() -> None:
     check = quick_check(["You joined on March 3."], [LAUNCH], ["[role] User joined Acme on March 3"])
     assert _issues(check) == [[]]
     assert check.pending
+
+
+def test_a_tag_after_the_full_stop_belongs_to_the_sentence_before() -> None:
+    answer = "The quote was $12,000. [GMAIL-1] He approved it [GMAIL-2]. [JIRA-1]\n[GMAIL-3] A new line."
+    assert split_sentences(answer) == [
+        "The quote was $12,000. [GMAIL-1]",
+        "He approved it [GMAIL-2]. [JIRA-1]",
+        "[GMAIL-3] A new line.",  # a line that starts with a tag keeps it
+    ]
+    check = quick_check(split_sentences(answer), [LAUNCH], [])
+    assert MISSING not in _issues(check)[0]  # the $12,000 sentence is cited
+    # Glued to the full stop: still split, and the tag stays with its sentence.
+    assert split_sentences("It is at 14:00 CET.[GMAIL-1] In Lisbon, that is 13:00.") == [
+        "It is at 14:00 CET. [GMAIL-1]", "In Lisbon, that is 13:00."]
+    assert split_sentences("Version 2.[GMAIL-1]") == ["Version 2. [GMAIL-1]"]
+
+
+def test_markdown_link_text_is_not_a_citation() -> None:
+    sentence = "See [KST-131](https://x.atlassian.net/browse/KST-131) for details [JIRA-1]."
+    assert extract_cite_ids(sentence) == ["JIRA-1"]
+    assert _issues(quick_check([sentence], [TICKET], [])) == [[]]
 
 
 @pytest.mark.parametrize(

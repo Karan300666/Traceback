@@ -1,6 +1,7 @@
 from functools import lru_cache
+from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -64,6 +65,10 @@ class Settings(BaseSettings):
     search_cache_ttl_seconds: int = 60
     router_min_similarity: float = 0.25
     router_min_margin: float = 0.08
+    # A search plan also searches every connected source the planner left out, with its
+    # keywords (agent/nodes/planner.py). The searches run at the same time, so this costs
+    # little time; the planner often skipped the one source that held part of the answer.
+    planner_search_all_sources: bool = True
     auth_secret: SecretStr
     internal_api_key: SecretStr
     resend_api_key: SecretStr | None = None
@@ -92,7 +97,19 @@ class Settings(BaseSettings):
     # Pydantic Logfire. Without a token, tracing still runs locally but nothing is sent.
     logfire_token: SecretStr | None = None
     environment: str = "development"
+    # Evaluation only (backend/eval): Gmail, Notion and Jira searches read the fake workspace in
+    # this directory instead of the real APIs (app/tools/fixtures.py). Refused in production.
+    eval_fixtures_dir: Path | None = None
 
+    @model_validator(mode="after")
+    def _no_fixtures_in_production(self) -> "Settings":
+        if self.eval_fixtures_dir is not None and is_production(self.environment):
+            raise ValueError("EVAL_FIXTURES_DIR must not be set when ENVIRONMENT is production")
+        return self
+
+
+def is_production(environment: str) -> bool:
+    return environment.strip().lower() in {"production", "prod"}
 
 
 @lru_cache

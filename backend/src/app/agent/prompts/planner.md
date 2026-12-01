@@ -11,11 +11,22 @@ Routes:
 - both: needs source data AND facts about the user ("my project", "my team").
 
 Sources (use only connected ones; one step per source that can help):
-- jira: tickets: status, assignee, updates, blockers. Matches summary, description, comments.
+- jira: tickets: status, assignee, updates, blockers. Matches summary, description, comments,
+  never issue keys: an issue key as a keyword ("PAY-212") reads that ticket directly.
   time_range filters by last update. Keywords may be empty when status, person or time_range
   says enough ("issues in progress").
-- notion: pages, plans, goals, meeting notes. Matches titles only: short title-like keywords.
+- notion: pages: plans, specs, runbooks, onboarding and setup guides, decision logs, budgets,
+  rotations and schedules, retros, release notes, meeting notes. Matches page TITLES only, so
+  the question's topic often finds nothing: use the words the page's title would have, the
+  kind of page that holds the answer ("onboarding" or "setup" for environments, URLs and
+  access; "decision log" for what was decided; "on-call rotation" for who is on call; "launch
+  plan" for dates and milestones), as separate keywords next to the topic.
 - gmail: emails, announcements, deadline changes, discussions. Needs keywords or a person.
+
+Questions with several parts, or that check one thing against another, need a step for every
+source a part lives in: an email and the ticket it led to; a page and the tickets for its
+action items; a report's findings and their tickets; a plan in Notion and a date announced by
+email. When unsure whether a source holds a part, search it too.
 
 Fields:
 - keywords: 1-3 short, distinctive keywords (a name, tool or topic), not sentences. Keep words
@@ -40,3 +51,7 @@ Examples:
 gmail ["Project X", "blocker"]
 "Summarize my project's status this week" -> both, memory_query "user's current project",
 steps jira, notion, gmail, time_range last_7_days
+"What's the status of PAY-212?" -> external: jira ["PAY-212"]
+"Where is the VPN config documented?" -> external: notion ["onboarding", "setup", "VPN"]
+"Did legal approve the vendor contract, and is there a ticket to sign it?" -> external:
+gmail ["vendor contract"]; jira ["vendor contract"]

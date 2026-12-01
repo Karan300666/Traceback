@@ -62,7 +62,8 @@ def http(monkeypatch: pytest.MonkeyPatch) -> Iterator[Recorded]:
         return httpx.Response(404, json={"error": "unmocked"})
 
     def factory(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
-        kwargs.setdefault("transport", httpx.MockTransport(handler))  # the ASGI test client keeps its own
+        if kwargs.get("transport") is None:  # the ASGI test client keeps its own
+            kwargs["transport"] = httpx.MockTransport(handler)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", factory)
@@ -218,6 +219,50 @@ async def test_unknown_status_falls_back_to_text(http: list[httpx.Request]) -> N
     found = await jira.search_jira(_step(["login"], status="Blocked"), "tok", SITE)
     assert [e.ref for e in found] == ["jira:P-9"]
     assert 'text ~ "blocked"' in http[-1].url.params["jql"]
+
+
+def test_issue_keys_are_found_in_keywords() -> None:
+    assert jira.issue_keys(["kst-118", "KST-121, KST-125", "dashboard", "ISO-27001x", "A-0"]) == [
+        "KST-118", "KST-121", "KST-125"]
+    assert jira.without_keys(["KST-118", "KST-118 dashboard", "login"]) == ["dashboard", "login"]
+
+
+ISSUE = "https://api.atlassian.com/ex/jira/cloud-1/rest/api/3/issue/"
+
+
+async def test_issue_keys_are_read_directly(http: list[httpx.Request]) -> None:
+    def issue(request: httpx.Request) -> httpx.Response:
+        key = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(200, json=_issue(key)) if key == "P-7" else httpx.Response(404)
+
+    _route(http, ISSUE, issue)
+    _route(http, SEARCH, lambda r: httpx.Response(200, json={"issues": []}))
+    found = await jira.search_jira(_step(["P-7"]), "tok", SITE)
+    assert [e.ref for e in found] == ["jira:P-7"]
+    assert [r.url.path for r in http] == ["/ex/jira/cloud-1/rest/api/3/issue/P-7"]  # no text search needed
+    assert http[0].url.params["fields"] == "summary,status,assignee,updated,description"
+
+
+async def test_keys_with_other_words_also_search_text(http: list[httpx.Request]) -> None:
+    _route(http, ISSUE, lambda r: httpx.Response(200, json=_issue("P-7")))
+    _route(http, SEARCH, lambda r: httpx.Response(200, json={"issues": [_issue("P-8"), _issue("P-7")]}))
+    found = await jira.search_jira(_step(["P-7 login"]), "tok", SITE)
+    assert [e.ref for e in found] == ["jira:P-7", "jira:P-8"]  # the key first, no duplicate
+    assert all("p-7" not in r.url.params.get("jql", "") for r in http)
+
+
+async def test_unknown_key_falls_back_to_text_search(http: list[httpx.Request]) -> None:
+    _route(http, ISSUE, lambda r: httpx.Response(404))
+    _route(http, SEARCH, lambda r: httpx.Response(200, json={"issues": [_issue("P-9")]}))
+    found = await jira.search_jira(_step(["NOPE-1"]), "tok", SITE)
+    assert [e.ref for e in found] == ["jira:P-9"]
+    assert 'text ~ "nope-1"' in http[1].url.params["jql"]
+
+
+async def test_401_on_a_key_is_raised(http: list[httpx.Request]) -> None:
+    _route(http, ISSUE, lambda r: httpx.Response(401))
+    with pytest.raises(httpx.HTTPStatusError):
+        await jira.search_jira(_step(["P-7"]), "tok", SITE)
 
 
 async def test_401_is_raised_so_the_caller_can_refresh(http: list[httpx.Request]) -> None:

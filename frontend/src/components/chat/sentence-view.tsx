@@ -5,7 +5,8 @@ import { safeHttpUrl } from "@/lib/safe-url";
 import type { Evidence, SentenceCheck } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const CITATION_GROUP = /\[([A-Z]+-\d+(?:\s*,\s*[A-Z]+-\d+)*)\]/g;
+// Not the text of a Markdown link ("[KST-131](https://...)"); same as backend/src/app/agent/citations.py.
+const CITATION_GROUP = /\[([A-Z]+-\d+(?:\s*,\s*[A-Z]+-\d+)*)\](?!\()/g;
 
 function CitationChip({ id, source, pending }: { id: string; source?: Evidence; pending?: boolean }) {
     const href = source ? safeHttpUrl(source.url) : undefined;

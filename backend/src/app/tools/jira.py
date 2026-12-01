@@ -5,8 +5,13 @@ The model never writes JQL: build_jql_plan() builds it from the planner's struct
 value is quoted and escaped. Requests go to the enhanced search endpoint
 GET https://api.atlassian.com/ex/jira/{cloudId}/rest/api/3/search/jql, which requires a bounded
 query, so every query has at least one restriction.
+
+Text search never matches issue keys, so keywords that are keys ("KST-118") are read directly
+with GET /rest/api/3/issue/{key} (a key that does not exist is a 404 there, while JQL
+`key = ...` would fail the whole query).
 """
 
+import asyncio
 import re
 from collections.abc import Sequence
 from datetime import datetime
@@ -24,12 +29,14 @@ log = structlog.get_logger()
 API_BASE = "https://api.atlassian.com/ex/jira/{cloud_id}"
 SEARCH_PATH = "/rest/api/3/search/jql"
 USER_SEARCH_PATH = "/rest/api/3/user/search"
+ISSUE_PATH = "/rest/api/3/issue/{key}"
 FIELDS = "summary,status,assignee,updated,description"
 MAX_RESULTS = 10  # per query
 MAX_ISSUES = 12  # per search; ranking keeps the relevant ones
 MIN_RESULTS = 3  # loosen the search until at least this many issues are found
 MAX_DESCRIPTION_CHARS = 1000
 MAX_PEOPLE = 3
+MAX_KEYS = 3  # issues read by key per search
 _MAX_RELAXED_WORDS = 4
 TIMEOUT = 15.0
 
@@ -53,6 +60,30 @@ STATUS_CATEGORIES = {
 # Keep letters, digits, "_", ".", "@" and "-": everything else (quotes, backslashes, brackets,
 # wildcards, boolean and fuzzy operators) is dropped, so no search word can change the query.
 _UNSAFE = re.compile(r"[^\w.@-]+")
+# A Jira issue key: project key (a letter, then letters, digits or "_") and a number. Nothing
+# else can reach the request path.
+_ISSUE_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,9}-[1-9][0-9]{0,6}")
+
+
+def issue_keys(keywords: Sequence[str]) -> list[str]:
+    """Issue keys among the keywords ("kst-118" or "KST-118, KST-121"), upper-cased."""
+    keys: list[str] = []
+    for keyword in keywords:
+        for token in re.split(r"[\s,;()\[\]]+", keyword):
+            token = token.strip(".:").upper()
+            if _ISSUE_KEY.fullmatch(token) and token not in keys:
+                keys.append(token)
+    return keys[:MAX_KEYS]
+
+
+def without_keys(keywords: Sequence[str]) -> list[str]:
+    """The keywords with issue keys removed (text search would never match them)."""
+    rest = []
+    for keyword in keywords:
+        words = [w for w in keyword.split() if not _ISSUE_KEY.fullmatch(w.strip(".,:;()[]").upper())]
+        if words:
+            rest.append(" ".join(words))
+    return rest
 
 
 def jql_string(value: str) -> str:
@@ -223,6 +254,20 @@ async def _find_people(client: httpx.AsyncClient, name: str) -> list[str]:
     ][:MAX_PEOPLE]
 
 
+async def _issue_by_key(client: httpx.AsyncClient, key: str) -> dict[str, Any] | None:
+    """The issue, or None if it does not exist or cannot be seen (404, 403) or the key is
+    refused (400). A 401 is raised so the caller can refresh the token."""
+    try:
+        response = await client.get(ISSUE_PATH.format(key=key), params={"fields": FIELDS})
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 401:
+            raise
+        return None
+    issue: dict[str, Any] = response.json()
+    return issue if issue.get("key") else None
+
+
 async def _run(client: httpx.AsyncClient, plan: list[list[str]]) -> tuple[list[dict[str, Any]], int]:
     issues: dict[str, dict[str, Any]] = {}
     queries = 0
@@ -240,20 +285,42 @@ async def _run(client: httpx.AsyncClient, plan: list[list[str]]) -> tuple[list[d
     return list(issues.values())[:MAX_ISSUES], queries
 
 
-async def search_jira(step: SearchStep, token: str, site: JiraSite) -> list[Evidence]:
+async def search_jira(
+    step: SearchStep, token: str, site: JiraSite, transport: httpx.AsyncBaseTransport | None = None
+) -> list[Evidence]:
     """Raises httpx.HTTPStatusError on 401 so the caller can refresh the token once."""
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
     base = API_BASE.format(cloud_id=site.id)
-    async with httpx.AsyncClient(base_url=base, headers=headers, timeout=TIMEOUT) as client:
-        account_ids = await _find_people(client, step.person) if step.person else []
-        custom_status = bool(step.status) and not status_clause(step.status or "")[1]
-        try:
-            issues, queries = await _run(client, build_jql_plan(step, account_ids))
-        except httpx.HTTPStatusError as exc:
-            # 400: usually a status name this Jira does not have. Search it as text instead.
-            if exc.response.status_code != 400 or not custom_status:
-                raise
-            issues, queries = await _run(client, build_jql_plan(step, account_ids, status_as_text=True))
+    keys = issue_keys(step.keywords)
+    async with httpx.AsyncClient(base_url=base, headers=headers, timeout=TIMEOUT, transport=transport) as client:
+        keyed = [i for i in await asyncio.gather(*(_issue_by_key(client, k) for k in keys)) if i]
+        text_step = step
+        if keyed:
+            text_step = step.model_copy(update={"keywords": without_keys(step.keywords)})
+        # Only keys were asked for, and they were found: no text search to add.
+        only_keys = keyed and not (
+            text_step.keywords or step.status or step.person or step.time_range in TIME_CLAUSES
+        )
+        issues: list[dict[str, Any]] = []
+        queries = 0
+        account_ids: list[str] = []
+        if not only_keys:
+            account_ids = await _find_people(client, step.person) if step.person else []
+            custom_status = bool(step.status) and not status_clause(step.status or "")[1]
+            try:
+                issues, queries = await _run(client, build_jql_plan(text_step, account_ids))
+            except httpx.HTTPStatusError as exc:
+                # 400: usually a status name this Jira does not have. Search it as text instead.
+                if exc.response.status_code != 400 or not custom_status:
+                    raise
+                issues, queries = await _run(client, build_jql_plan(text_step, account_ids, status_as_text=True))
+    merged = {str(i.get("key")): i for i in [*keyed, *issues]}  # issues asked for by key come first
     # Counts only: keywords come from the user's question.
-    log.info("jira_search", queries_used=queries, people_matched=len(account_ids), results=len(issues))
-    return [to_evidence(issue, site) for issue in issues]
+    log.info(
+        "jira_search",
+        queries_used=queries,
+        keys_found=len(keyed),
+        people_matched=len(account_ids),
+        results=len(merged),
+    )
+    return [to_evidence(issue, site) for issue in list(merged.values())[:MAX_ISSUES]]

@@ -29,9 +29,15 @@ JUDGE_PROMPT = (
     Path(__file__).resolve().parent / "prompts" / "citation_judge.md"
 ).read_text(encoding="utf-8")
 
-CITATION_GROUP = re.compile(r"\[([A-Z]+-\d+(?:\s*,\s*[A-Z]+-\d+)*)\]")
+# "[GMAIL-1]" or "[GMAIL-1, JIRA-2]", but not the text of a Markdown link ("[KST-131](https://...)").
+# Keep in sync with frontend/src/components/chat/sentence-view.tsx and lib/chat/convert.ts.
+CITATION_GROUP = re.compile(r"\[([A-Z]+-\d+(?:\s*,\s*[A-Z]+-\d+)*)\](?!\()")
 _SPLIT = re.compile(r"(?<=[.!?])\s+")
 _ONLY_TAGS = re.compile(rf"^(?:\s*{CITATION_GROUP.pattern}\s*)+[.!?]*$")
+# Tags that open a part: written after the previous sentence's full stop ("... $12,000. [GMAIL-1] He ...").
+_LEADING_TAGS = re.compile(rf"^((?:\s*{CITATION_GROUP.pattern})+)\s*")
+# A tag glued to the full stop ("2026.[GMAIL-1] In Lisbon ..."): a space lets the split see it.
+_GLUED_TAG = re.compile(rf"([.!?])(?={CITATION_GROUP.pattern})")
 
 _MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september",
            "october", "november", "december"]
@@ -85,19 +91,29 @@ class JudgeResult(BaseModel):
 
 
 def split_sentences(answer: str) -> list[str]:
+    """Sentences, each with its own citation tags. A tag written after the full stop belongs to
+    the sentence before it: a part made only of tags joins the previous sentence, and tags that
+    open a longer part move back to the previous sentence of the same line (a line that starts
+    with a tag keeps it)."""
     sentences: list[str] = []
     for line in answer.splitlines():
-        line = line.strip()
+        line = _GLUED_TAG.sub(r"\1 ", line.strip())
         if not line:
             continue
+        line_start = len(sentences)
         for part in _SPLIT.split(line):
             part = part.strip()
             if not part:
                 continue
             if sentences and _ONLY_TAGS.match(part):
                 sentences[-1] = f"{sentences[-1]} {part}"
-            else:
-                sentences.append(part)
+                continue
+            if len(sentences) > line_start:
+                leading = _LEADING_TAGS.match(part)
+                if leading:
+                    sentences[-1] = f"{sentences[-1]} {leading.group(1).strip()}"
+                    part = part[leading.end():]
+            sentences.append(part)
     return sentences
 
 

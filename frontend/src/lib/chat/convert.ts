@@ -47,7 +47,8 @@ export function toChatMessage(message: ApiMessage): ChatMessage {
     };
 }
 
-const CITATION_TAGS = /\s*\[[A-Z]+-\d+(?:\s*,\s*[A-Z]+-\d+)*\]/g;
+// Not the text of a Markdown link ("[KST-131](https://...)"), like backend/src/app/agent/citations.py.
+const CITATION_TAGS = /\s*\[[A-Z]+-\d+(?:\s*,\s*[A-Z]+-\d+)*\](?!\()/g;
 
 /** An answer as clean text for copying: citation tags like [GMAIL-1] removed. */
 export function plainAnswerText(answer: string): string {

@@ -67,12 +67,18 @@ async def _use_prefetched(
     plan: RetrievalPlan, question: str, recall: "asyncio.Task[list[str] | None] | None"
 ) -> dict[str, Any]:
     """{"memories": [...]} when the plan needs memory and the prefetch can stand in for
-    memory_search; otherwise {} (memory_search then recalls with the planner's query)."""
-    if recall is None or plan.route not in (Route.MEMORY, Route.BOTH):
+    memory_search; otherwise {} (memory_search then recalls with the planner's query).
+
+    A search-only plan also gets the prefetched memories when some were relevant enough to be
+    recalled: the planner cannot see them, and a question like "which day is my one-to-one with
+    Priya?" is often answered by one. They are already being fetched, so this costs no request."""
+    if recall is None or plan.route == Route.NO_RETRIEVAL:
         return {}
     memories = await recall
     if memories is None:
         return {}
+    if plan.route == Route.EXTERNAL:
+        return {"memories": memories} if memories else {}
     if not memories and plan.memory_query not in (None, question):
         return {}  # nothing for the question itself: let the planner's own query try
     return {"memories": memories}
