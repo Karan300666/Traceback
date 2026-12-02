@@ -7,6 +7,7 @@ from sqlalchemy.engine import CursorResult
 
 from app.core.config import get_settings
 from app.db.models import (
+    AccountDeletionCode,
     AuthSession,
     EmailVerificationToken,
     Memory,
@@ -45,6 +46,9 @@ async def cleanup_expired_rows() -> None:
                 PasswordResetToken.expires_at < now
             ),
             "sign_in_codes": delete(SignInCode).where(SignInCode.expires_at < now),
+            "account_deletion_codes": delete(AccountDeletionCode).where(
+                AccountDeletionCode.expires_at < now
+            ),
         }
         counts: dict[str, int] = {}
         for name, statement in statements.items():

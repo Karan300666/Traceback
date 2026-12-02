@@ -87,3 +87,15 @@ async def enqueue_sign_in_code_email(user_id: uuid.UUID) -> None:
         pass
     except Exception:
         log.exception("enqueue_failed", task="send_sign_in_code_email")
+
+async def enqueue_account_deletion_code_email(user_id: uuid.UUID) -> None:
+    """Raises EnqueueError: the signed-in user is told the code could not be sent."""
+    try:
+        await tasks.send_account_deletion_code_email.configure(
+            queueing_lock=f"account-deletion-code:{user_id}"
+        ).defer_async(user_id=str(user_id))
+    except AlreadyEnqueued:
+        pass  # the waiting job will send a fresh code
+    except Exception as exc:
+        log.exception("enqueue_failed", task="send_account_deletion_code_email")
+        raise EnqueueError from exc

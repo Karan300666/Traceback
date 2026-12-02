@@ -7,6 +7,8 @@ from resend.exceptions import ResendError
 from app.core.config import get_settings
 from app.services.email_templates import (
     EmailContent,
+    account_deleted_email,
+    account_deletion_code_email,
     account_exists_email,
     password_changed_email,
     password_reset_email,
@@ -76,3 +78,13 @@ async def send_password_changed_email(to: str, name: str, reset_url: str) -> Non
 
 async def send_sign_in_code_email(to: str, name: str, code: str, ttl_minutes: int) -> None:
     await send_email(to, sign_in_code_email(name, code, ttl_minutes))
+
+
+async def send_account_deletion_code_email(to: str, name: str, code: str, ttl_minutes: int) -> None:
+    await send_email(to, account_deletion_code_email(name, code, ttl_minutes))
+
+
+async def send_account_deleted_email(
+    to: str, name: str, deleted_at: str, signup_url: str, jira_apps_url: str | None
+) -> None:
+    await send_email(to, account_deleted_email(name, deleted_at, signup_url, jira_apps_url))

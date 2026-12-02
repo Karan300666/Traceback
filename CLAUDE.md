@@ -126,6 +126,12 @@ Setup lives in `backend/src/app/core/observability.py` and `frontend/src/instrum
 
 The backend accepts a WebSocket only when the page's origin equals its `FRONTEND_ORIGIN` exactly (`http://localhost:3000` by default), so open the app at that origin, not `127.0.0.1`.
 
+## Account deletion
+
+- `DELETE /auth/account` (`services/account_deletion.py`): a password account sends `current_password`; an account without one sends a 6-digit `code` from `POST /auth/account/deletion-code` (table `account_deletion_codes`, HMAC purpose `account-deletion`, same TTL and attempts as sign-in codes). Failed attempts are limited per user (`ACCOUNT_DELETE_FAIL`, fail-closed).
+- Order: verify, revoke connections at their providers (never blocks), end all sessions and denylist their access tokens, send the "account was deleted" email directly (3 quick tries, never blocks; a queued job could not find the user), then one `DELETE FROM users` whose cascade removes everything else. A new table with a `user_id` must use `ON DELETE CASCADE`.
+- Every job that takes a user, conversation or message id must return quietly when it no longer exists (`tests/test_account_deletion.py` checks this).
+
 ## Chat rules
 
 - Database round trips dominate reply time when the database is remote (about 300 ms each to Neon from a dev machine). Opening a connection costs seconds (TCP, TLS, authentication), so pooled connections are kept: no pre-ping and no timed recycling; a connection idle for `IDLE_PING_SECONDS` (30) is pinged at checkout and replaced if dead. pgvector's type ids are looked up once per process, not on every new connection. Use `SingleStatementSession` (autocommit, one round trip) for a single read or a single atomic write; use `SessionLocal` when several statements must succeed together. A turn's setup is one statement (`conversations.start_turn`: ownership check, question insert, summary, recent messages, connected sources), and so is saving a message (`add_message`).

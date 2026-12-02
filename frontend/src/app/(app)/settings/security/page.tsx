@@ -2,6 +2,7 @@ import { Check, Minus } from "lucide-react";
 import type { Metadata } from "next";
 
 import { ChangePasswordCard } from "@/components/settings/chnage-password-card";
+import { DeleteAccountCard } from "@/components/settings/delete-account-card";
 import { SetPasswordCard } from "@/components/settings/set-password-card";
 import { SignOutEverywhereCard } from "@/components/settings/sign-out-everywhere";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -54,6 +55,8 @@ export default async function SecurityPage() {
         )}
 
         <SignOutEverywhereCard />
+
+        {user ? <DeleteAccountCard email={user.email} hasPassword={user.has_password} /> : null}
       </div>
     
   );

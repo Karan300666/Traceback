@@ -59,6 +59,9 @@ SIGNIN_CODE_REQUEST_EMAIL = Rule("signin_code_request_email", 5, 3_600, fail_ope
 SIGNIN_CODE_VERIFY_IP = Rule("signin_code_verify_ip", 20, 3_600, fail_open=False)
 SIGNIN_CODE_VERIFY_EMAIL = Rule("signin_code_verify_email", 10, 3_600, fail_open=False)
 CONNECT = Rule("connect", 20, 3_600)
+# Account deletion, per user
+DELETION_CODE_REQUEST = Rule("deletion_code_request", 5, 3_600, fail_open=False)
+ACCOUNT_DELETE_FAIL = Rule("account_delete_fail", 5, 900, fail_open=False)
 
 @dataclass(frozen=True)
 class Verdict:

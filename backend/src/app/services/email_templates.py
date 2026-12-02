@@ -107,3 +107,63 @@ If you did not try to sign in, ignore this email. Nobody can sign in without thi
         f"It expires in {ttl_minutes} minutes and works once. If you did not try to sign in, ignore this email.\n"
     )
     return EmailContent(f"{code} is your Traceback sign-in code", _layout(f"Your code is {code}", content), text)
+
+
+def account_deletion_code_email(name: str, code: str, ttl_minutes: int) -> EmailContent:
+    content = f"""
+<p style="margin:0 0 16px">Hi {escape(name)},</p>
+<p style="margin:0 0 8px">Enter this code to confirm that you want to delete your Traceback account:</p>
+<p style="margin:0 0 24px;font-size:32px;font-weight:700;letter-spacing:8px">{escape(code)}</p>
+<p style="margin:0;color:#6b6a70;font-size:14px">It expires in {ttl_minutes} minutes and works once.
+If you did not ask to delete your account, ignore this email: nothing happens without this code.
+Someone may be signed in to your account, so consider logging out of all devices in Settings.</p>"""
+    text = (
+        f"Hi {name},\n\nYour code to confirm deleting your Traceback account is {code}\n\n"
+        f"It expires in {ttl_minutes} minutes and works once. If you did not ask to delete your account, "
+        "ignore this email: nothing happens without this code. Someone may be signed in to your account, "
+        "so consider logging out of all devices in Settings.\n"
+    )
+    return EmailContent(
+        f"{code} is your Traceback account deletion code",
+        _layout(f"Your code is {code}", content),
+        text,
+    )
+
+
+def account_deleted_email(name: str, deleted_at: str, signup_url: str, jira_apps_url: str | None) -> EmailContent:
+    jira_html = (
+        f'<p style="margin:0 0 16px">Atlassian offers no way for apps to remove their own access to Jira, so '
+        f'remove Traceback from your <a href="{escape(jira_apps_url)}">Atlassian connected apps</a>.</p>'
+        if jira_apps_url
+        else ""
+    )
+    jira_text = (
+        "Atlassian offers no way for apps to remove their own access to Jira, so remove Traceback "
+        f"from your Atlassian connected apps: {jira_apps_url}\n\n"
+        if jira_apps_url
+        else ""
+    )
+    content = f"""
+<p style="margin:0 0 16px">Hi {escape(name)},</p>
+<p style="margin:0 0 16px">Your Traceback account was deleted on {escape(deleted_at)}.</p>
+<p style="margin:0 0 16px">Your conversations, memories and sign-in sessions were removed, along with any
+connections to Gmail, Notion and Jira (we asked Google and Notion to revoke Traceback's access). This cannot be undone.</p>
+{jira_html}<p style="margin:0 0 16px">You can create a new account at any time.</p>
+<p style="margin:0 0 24px">{_button(signup_url, "Create a new account")}</p>
+<p style="margin:0;color:#6b6a70;font-size:14px"><strong>Was this not you?</strong> Someone could sign in to your
+account, so your password or your email account may be compromised. Change the password of this email account
+(and of your Google account, if you signed in with Google), and check which devices are signed in to it.
+Your Traceback data cannot be recovered.</p>"""
+    text = (
+        f"Hi {name},\n\nYour Traceback account was deleted on {deleted_at}.\n\n"
+        "Your conversations, memories and sign-in sessions were removed, along with any connections to Gmail, "
+        "Notion and Jira (we asked Google and Notion to revoke Traceback's access). This cannot be undone.\n\n"
+        f"{jira_text}"
+        f"You can create a new account at any time: {signup_url}\n\n"
+        "Was this not you? Someone could sign in to your account, so your password or your email account may be "
+        "compromised. Change the password of this email account (and of your Google account, if you signed in "
+        "with Google), and check which devices are signed in to it. Your Traceback data cannot be recovered.\n"
+    )
+    return EmailContent(
+        "Your Traceback account was deleted", _layout("Your Traceback account was deleted", content), text
+    )

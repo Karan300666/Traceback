@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 
+import { AccountDeletedNotice } from "@/components/home/account-deleted-notice";
 import { CtaSection } from "@/components/home/cta-section";
 import { FeaturesSection } from "@/components/home/features-section";
 import { HeroSection } from "@/components/home/hero-section";
@@ -16,6 +18,9 @@ export const metadata: Metadata = {
 export default function HomePage() {
   return (
     <HomeExperience>
+      <Suspense fallback={null}>
+        <AccountDeletedNotice />
+      </Suspense>
       <HeroSection />
       <SourcesSection />
       <StorySection />

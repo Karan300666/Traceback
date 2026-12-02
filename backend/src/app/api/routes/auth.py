@@ -17,6 +17,7 @@ from app.db.session import get_session
 from app.jobs.enqueue import EnqueueError
 from app.schemas.auth import (
     ChangePasswordRequest,
+    DeleteAccountRequest,
     EmailRequest,
     GoogleSignInRequest,
     LoginOut,
@@ -31,8 +32,8 @@ from app.schemas.auth import (
     VerifyCodeRequest,
     VerifyEmailRequest,
 )
+from app.services import account_deletion, google_signin
 from app.services import auth as auth_service
-from app.services import google_signin
 from app.services import passwords as passwords_service
 from app.services import sessions as sessions_service
 from app.services import sign_in_codes as sign_in_codes_service
@@ -264,4 +265,46 @@ async def logout_all(
 ) -> Response:
     await ratelimit.enforce((ratelimit.ACCOUNT_SECURITY, str(principal.user_id)))
     await sessions_service.revoke_all_sessions(session, principal.user_id)
+    return Response(status_code=204)
+
+
+# ---------- account deletion ----------
+
+
+@router.post("/account/deletion-code", status_code=202, response_model=StatusOut)
+async def request_account_deletion_code(
+    user_id: Annotated[uuid.UUID, Depends(get_current_user_id)], session: Session
+) -> StatusOut:
+    """Only for accounts without a password, which confirm deletion with an emailed code."""
+    await ratelimit.enforce((ratelimit.DELETION_CODE_REQUEST, str(user_id)))
+    try:
+        await account_deletion.request_code(session, user_id)
+    except account_deletion.UserNotFound as exc:
+        raise HTTPException(404, "User not found") from exc
+    except account_deletion.HasPassword as exc:
+        raise HTTPException(409, "This account confirms deletion with its password") from exc
+    except EnqueueError as exc:
+        raise HTTPException(502, "Could not queue the email") from exc
+    return StatusOut(status="code_requested")
+
+
+@router.delete("/account", status_code=204)
+async def delete_account(
+    body: DeleteAccountRequest,
+    user_id: Annotated[uuid.UUID, Depends(get_current_user_id)],
+    session: Session,
+) -> Response:
+    user_key = str(user_id)
+    await ratelimit.enforce_peek((ratelimit.ACCOUNT_DELETE_FAIL, user_key))
+    try:
+        await account_deletion.verify_proof(session, user_id, body.current_password, body.code)
+    except account_deletion.UserNotFound as exc:
+        raise HTTPException(404, "User not found") from exc
+    except account_deletion.ProofRequired as exc:
+        raise HTTPException(422, f"{exc.needed} is required for this account") from exc
+    except account_deletion.WrongProof as exc:
+        await ratelimit.consume(ratelimit.ACCOUNT_DELETE_FAIL, user_key)
+        detail = "Current password is incorrect" if exc.kind == "current_password" else "Invalid or expired code"
+        raise HTTPException(400, detail) from exc
+    await account_deletion.delete_account(session, user_id)
     return Response(status_code=204)

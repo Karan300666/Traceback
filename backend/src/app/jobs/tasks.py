@@ -109,3 +109,10 @@ async def send_sign_in_code_email(user_id: str) -> None:
     from app.services.sign_in_codes import deliver_sign_in_code
 
     await deliver_sign_in_code(uuid.UUID(user_id))
+
+@queue.task(name="send_account_deletion_code_email", queue="email", retry=EMAIL_RETRY)
+@traced_job
+async def send_account_deletion_code_email(user_id: str) -> None:
+    from app.services.account_deletion import deliver_deletion_code
+
+    await deliver_deletion_code(uuid.UUID(user_id))

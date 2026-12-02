@@ -81,3 +81,9 @@ class GoogleSignInRequest(BaseModel):
 class MeOut(UserOut):
     has_password: bool
     google_linked: bool
+
+class DeleteAccountRequest(BaseModel):
+    """Accounts with a password send current_password; accounts without one send the emailed code."""
+
+    current_password: str | None = Field(default=None, min_length=1, max_length=1024)
+    code: str | None = Field(default=None, pattern=r"^\d{6}$")

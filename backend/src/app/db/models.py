@@ -156,6 +156,23 @@ class SignInCode(Base):
     )
 
 
+class AccountDeletionCode(Base):
+    """A 6-digit code that confirms account deletion for accounts without a password."""
+
+    __tablename__ = "account_deletion_codes"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    code_hash: Mapped[str] = mapped_column(String(64))
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class Provider(StrEnum):
     GMAIL = "gmail"
     NOTION = "notion"

@@ -1,10 +1,10 @@
 "use server";
 
 import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
+import { redirect, RedirectType } from "next/navigation";
 
 import { safeNextPath } from "@/lib/safe-redirect";
-import { authedPost, internalPost, type ApiResult } from "@/lib/server/api";
+import { authedDelete, authedPost, internalPost, type ApiResult } from "@/lib/server/api";
 import {
   clearSessionCookies,
   getSession,
@@ -252,4 +252,63 @@ export async function sendSetPasswordLink(): Promise<{ ok: true } | Failure<"una
   const result = await internalPost("/auth/password/forgot", { email: current.user.email });
   if (result.ok) return { ok: true };
   return commonFailure(result);
+}
+
+export type DeletionCodeResult = { ok: true } | Failure<"unauthorized" | "has_password" | "email_failed" | Common>;
+export type DeleteAccountResult = Failure<
+  "email_mismatch" | "password_required" | "code_required" | "wrong_password" | "wrong_code" | "unauthorized" | Common
+>;
+
+/** Accounts without a password confirm deletion with a 6-digit code sent by email. */
+export async function requestAccountDeletionCode(): Promise<DeletionCodeResult> {
+  const session = await getSession();
+  if (!session) return { ok: false, reason: "unauthorized" };
+
+  const result = await authedPost("/auth/account/deletion-code", {}, session.accessToken);
+  if (result.ok) return { ok: true };
+  if (result.status === 401) return { ok: false, reason: "unauthorized" };
+  if (result.status === 409) return { ok: false, reason: "has_password" };
+  if (result.status === 502) return { ok: false, reason: "email_failed" };
+  return commonFailure(result);
+}
+
+/** Deletes the account for good. Redirects home on success, returns a failure otherwise. */
+export async function deleteAccount(input: {
+  confirmEmail: unknown;
+  currentPassword: unknown;
+  code: unknown;
+}): Promise<DeleteAccountResult> {
+  const session = await getSession();
+  if (!session) return { ok: false, reason: "unauthorized" };
+  const current = await getCurrentUser();
+  if (current.status !== "ok") {
+    return { ok: false, reason: current.status === "unauthorized" ? "unauthorized" : "unavailable" };
+  }
+  if (asString(input.confirmEmail).trim() !== current.user.email) return { ok: false, reason: "email_mismatch" };
+
+  let body: { current_password: string } | { code: string };
+  if (current.user.has_password) {
+    const password = asString(input.currentPassword);
+    if (!password) return { ok: false, reason: "password_required" };
+    body = { current_password: password };
+  } else {
+    const code = asString(input.code).replace(/\s/g, "");
+    if (!CODE_PATTERN.test(code)) return { ok: false, reason: "code_required" };
+    body = { code };
+  }
+
+  const result = await authedDelete("/auth/account", session.accessToken, body);
+  // 404: the account is already gone (e.g. a second click); finish signing out here too.
+  if (!result.ok && result.status !== 404) {
+    if (result.status === 400) {
+      return { ok: false, reason: current.user.has_password ? "wrong_password" : "wrong_code" };
+    }
+    if (result.status === 422) {
+      return { ok: false, reason: current.user.has_password ? "password_required" : "code_required" };
+    }
+    if (result.status === 401) return { ok: false, reason: "unauthorized" };
+    return commonFailure(result);
+  }
+  await clearSessionCookies();
+  redirect("/?notice=account_deleted", RedirectType.replace); // Back must not return to Settings
 }

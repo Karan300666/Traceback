@@ -673,6 +673,26 @@ async def _revoke_at_provider(conn: Connection) -> None:
         log.warning("provider_revoke_failed", provider=conn.provider.value)
 
 
+async def revoke_all_at_providers(user_id: uuid.UUID) -> list[Provider]:
+    """Account deletion: ask each provider to revoke our access, all at once. Never raises; the
+    rows themselves are removed with the user. Returns the providers the user had connected."""
+    try:
+        conns = await list_connections(user_id)
+    except Exception as exc:  # noqa: BLE001 - deletion goes ahead; the rows go with the user
+        log.warning("provider_revoke_skipped", error=type(exc).__name__)
+        return []
+
+    async def _one(conn: Connection) -> None:
+        try:
+            await _revoke_at_provider(conn)
+        except Exception as exc:  # noqa: BLE001 - a provider error must not stop the deletion
+            log.warning("provider_revoke_failed", provider=conn.provider.value, error=type(exc).__name__)
+        await search_cache.purge(user_id, conn.provider.value)
+
+    await asyncio.gather(*(_one(conn) for conn in conns))
+    return [conn.provider for conn in conns]
+
+
 async def disconnect(user_id: uuid.UUID, provider: Provider) -> bool:
     conn = await _load(user_id, provider)
     if conn is None:

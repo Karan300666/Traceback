@@ -29,6 +29,8 @@ export const LOGIN_NOTICES: Record<string, string> = {
 
 export const SIGN_IN_CODE_TTL_TEXT = "10 minutes";
 
+export const ACCOUNT_DELETED_NOTICE = "Your account has been deleted.";
+
 export const CHAT_MESSAGES = {
   busy: "Wait for the answer to your current question before asking another.",
   waitForAnswer: "Traceback is answering. You can send your next question when it is done.",

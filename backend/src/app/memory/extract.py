@@ -6,10 +6,11 @@ from pathlib import Path
 import structlog
 from pydantic import BaseModel
 from sqlalchemy import delete, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.db.models import Conversation, Memory, MemoryType, Message
+from app.db.models import Conversation, Memory, MemoryType, Message, User
 from app.db.session import SessionLocal
 from app.services import llm
 from app.services.embeddings import embed_document
@@ -164,6 +165,12 @@ async def extract_and_save(user_id: uuid.UUID, question: str, answer: str) -> No
             try:
                 if await _save_fact(session, user_id, fact, question):
                     saved += 1
+            except IntegrityError:
+                await session.rollback()
+                if await session.get(User, user_id) is None:
+                    log.info("memory_user_deleted")  # the account was deleted meanwhile
+                    return
+                log.exception("memory_save_failed")
             except Exception:
                 log.exception("memory_save_failed")
                 await session.rollback()
