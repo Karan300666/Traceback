@@ -8,6 +8,14 @@ export type ApiResult<T> =
 
 const TIMEOUT_MS = 10_000;
 
+/**
+ * The backend is down rather than refusing this request: unreachable or timed out (status 0),
+ * or a gateway saying so (502, 503, 504). Not 401, 429 or other errors.
+ */
+export function isBackendDown(status: number): boolean {
+  return status === 0 || status === 502 || status === 503 || status === 504;
+}
+
 function config() {
   const baseUrl = process.env.API_URL;
   const internalKey = process.env.INTERNAL_API_KEY;

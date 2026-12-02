@@ -10,8 +10,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import type { JiraSite } from "@/lib/actions/connections";
 import { ATLASSIAN_APPS_URL, CONNECT_ERRORS, CONNECTABLE_PROVIDERS, PROVIDER_INFO } from "@/lib/connections";
 import { safeHttpUrl } from "@/lib/safe-url";
-import { authedGet } from "@/lib/server/api";
+import { authedGet, isBackendDown } from "@/lib/server/api";
 import { getSession } from "@/lib/server/session";
+import { redirectToUnavailable } from "@/lib/server/unavailable";
 
 export const metadata: Metadata = { title: "Connections" };
 
@@ -43,6 +44,7 @@ export default async function ConnectionsPage({ searchParams }: { searchParams: 
   const params = await searchParams;
   const session = await getSession();
   const result = session ? await authedGet<ConnectionRow[]>("/connections", session.accessToken) : null;
+  if (result && !result.ok && isBackendDown(result.status)) await redirectToUnavailable();
   const rows = result?.ok ? result.data : [];
   const byProvider = new Map(rows.map((row) => [row.provider, row]));
 

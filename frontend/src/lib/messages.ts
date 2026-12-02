@@ -46,6 +46,7 @@ export const CHAT_MESSAGES = {
   openElsewhere: "Traceback is open in another tab.",
   reconnecting: "Connection lost. Reconnecting…",
   cannotConnect: "We could not connect to Traceback.",
+  unreachable: "Can't reach Traceback right now.",
   notConfigured: "Chat is not configured: NEXT_PUBLIC_WS_URL is missing.",
   conversationsUnavailable: "Your conversations could not be loaded.",
   deleteFailed: "The conversation could not be deleted. Please try again.",

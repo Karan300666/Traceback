@@ -1,6 +1,7 @@
 "use client";
 
-import { Info, LoaderCircle, MonitorSmartphone, TriangleAlert } from "lucide-react";
+import { Info, LoaderCircle, MonitorSmartphone, PlugZap, TriangleAlert } from "lucide-react";
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
@@ -17,6 +18,7 @@ import type { SocketStatus } from "@/lib/chat/chat-socket";
 import { makeTitle } from "@/lib/chat/convert";
 import { CHAT_MESSAGES } from "@/lib/messages";
 import type { ChatMessage } from "@/lib/types";
+import { unavailableUrl } from "@/lib/unavailable";
 
 interface ChatScreenProps {
     /** null on /chat (a new conversation). */
@@ -104,7 +106,7 @@ export function ChatScreen({ conversationId, initialMessages, truncated = false 
                     </div>
                 )}
             </div>
-            <ConnectionBanner status={status} configured={configured} onReconnect={reconnect} />
+            <ConnectionBanner status={status} configured={configured} onReconnect={reconnect} pathname={pathname} />
             <ChatComposer onSend={session.send} disabled={blocked || answering} hint={hint} />
         </div>
     );
@@ -114,16 +116,19 @@ function ConnectionBanner({
     status,
     configured,
     onReconnect,
+    pathname,
 }: {
     status: SocketStatus;
     configured: boolean;
     onReconnect: () => void;
+    pathname: string;
 }) {
     if (!configured) return null;
 
     let icon = <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" />;
     let text: string;
     let action: string | null = null;
+    let statusLink = false;
     if (status === "reconnecting") {
         text = CHAT_MESSAGES.reconnecting;
     } else if (status === "replaced") {
@@ -134,6 +139,11 @@ function ConnectionBanner({
         icon = <TriangleAlert className="size-4 text-destructive" />;
         text = CHAT_MESSAGES.cannotConnect;
         action = "Try again";
+    } else if (status === "unreachable") {
+        icon = <PlugZap className="size-4 text-destructive" />;
+        text = CHAT_MESSAGES.unreachable;
+        action = "Try again";
+        statusLink = true;
     } else {
         return null; // connecting, open, idle (reconnects on the next question) and stopped are quiet
     }
@@ -142,7 +152,20 @@ function ConnectionBanner({
         <div role="status" className="shrink-0 px-4">
             <div className="mx-auto flex max-w-3xl items-center gap-2 rounded-xl border bg-muted/50 px-3 py-2 text-sm">
                 {icon}
-                <span className="flex-1">{text}</span>
+                <span className="flex-1">
+                    {text}
+                    {statusLink && (
+                        <>
+                            {" "}
+                            <Link
+                                href={unavailableUrl(pathname)}
+                                className="font-medium whitespace-nowrap underline underline-offset-4 hover:text-foreground"
+                            >
+                                See what&apos;s up →
+                            </Link>
+                        </>
+                    )}
+                </span>
                 {action && (
                     <Button size="sm" variant="outline" onClick={onReconnect}>
                         {action}

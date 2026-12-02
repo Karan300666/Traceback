@@ -1,0 +1,76 @@
+/* Sparks at the empty socket and a pulse while checking. None for prefers-reduced-motion. */
+
+.spark {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: right center;
+  animation: pu-spark 1.4s ease-out infinite;
+}
+
+.spark:nth-child(2) {
+  animation-delay: 0.45s;
+}
+
+.spark:nth-child(3) {
+  animation-delay: 0.9s;
+}
+
+.pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pu-pulse 1s ease-in-out infinite;
+}
+
+.glow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pu-glow 700ms ease-out both;
+}
+
+@keyframes pu-spark {
+  0% {
+    opacity: 0;
+    transform: scaleX(0.3);
+  }
+  12% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+  35% {
+    opacity: 0;
+    transform: translateX(-5px) scaleX(0.5);
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes pu-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 0.7;
+    transform: scale(1.1);
+  }
+}
+
+@keyframes pu-glow {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spark {
+    display: none;
+  }
+
+  .pulse,
+  .glow {
+    animation: none;
+  }
+}

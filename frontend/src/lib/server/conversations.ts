@@ -1,7 +1,7 @@
 import "server-only";
 
 import { toChatMessage } from "@/lib/chat/convert";
-import { authedGet } from "@/lib/server/api";
+import { authedGet, isBackendDown } from "@/lib/server/api";
 import type { Session } from "@/lib/server/session";
 import type { ChatMessage, ConversationPage, MessagePage } from "@/lib/types";
 
@@ -13,12 +13,13 @@ export type LoadResult<T> =
   | { status: "ok"; data: T }
   | { status: "unauthorized" }
   | { status: "not_found" }
-  | { status: "unavailable"; retryAfter?: number };
+  /** down: the backend is unreachable or answered 502/503/504 (see isBackendDown). */
+  | { status: "unavailable"; down: boolean; retryAfter?: number };
 
 function failure(status: number, retryAfter?: number): Exclude<LoadResult<never>, { status: "ok" }> {
   if (status === 401) return { status: "unauthorized" };
   if (status === 404) return { status: "not_found" };
-  return { status: "unavailable", retryAfter };
+  return { status: "unavailable", down: isBackendDown(status), retryAfter };
 }
 
 export async function fetchConversationPage(

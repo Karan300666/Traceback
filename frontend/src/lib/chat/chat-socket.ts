@@ -24,7 +24,8 @@ export type SocketStatus =
   | "reconnecting" // waiting to retry after a drop
   | "idle" // closed by the server after inactivity (4002); reconnects on the next ask
   | "replaced" // another tab took over (4001); reconnects only when the user asks
-  | "failed"; // gave up (bad configuration, or repeated rejections)
+  | "failed" // gave up (bad configuration, or repeated rejections)
+  | "unreachable"; // stopped retrying after MAX_RECONNECT_ATTEMPTS drops in a row; asking, focus or going online retries
 
 export type TurnHandler = (event: TurnEvent) => void;
 
@@ -55,6 +56,7 @@ const PONG_TIMEOUT_MS = 15_000;
 const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
 const MAX_POLICY_FAILURES = 3;
+const MAX_RECONNECT_ATTEMPTS = 6; // about 30 to 60 s of backoff before the chat says the server is down
 const TURN_SILENCE_MS = 180_000; // a running turn with no event for this long is considered lost
 const WATCHDOG_INTERVAL_MS = 15_000;
 
@@ -250,6 +252,11 @@ export class ChatSocket {
   private scheduleReconnect(delayMs?: number): void {
     if (this.status === "stopped") return;
     this.clearRetry();
+    if (this.attempt >= MAX_RECONNECT_ATTEMPTS) {
+      // Retrying forever helps no one: show the "server is down" banner instead.
+      this.setStatus("unreachable");
+      return;
+    }
     const backoff = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** this.attempt);
     const delay = delayMs ?? backoff * (0.5 + Math.random() * 0.5);
     this.attempt++;
@@ -268,13 +275,18 @@ export class ChatSocket {
   private onVisibilityChange = (): void => {
     if (document.visibilityState !== "visible") return;
     // Never after 4001: only the user may take the connection back from the other tab.
-    if (this.status === "idle" || this.status === "reconnecting" || this.status === "failed") {
+    if (
+      this.status === "idle" ||
+      this.status === "reconnecting" ||
+      this.status === "failed" ||
+      this.status === "unreachable"
+    ) {
       this.connectNow();
     }
   };
 
   private onOnline = (): void => {
-    if (this.status === "reconnecting") this.connectNow();
+    if (this.status === "reconnecting" || this.status === "unreachable") this.connectNow();
   };
 
   // ---------- keep-alive ----------
