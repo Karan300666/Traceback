@@ -11,6 +11,7 @@ A decision the router makes becomes an ordinary RetrievalPlan, so the plan event
 prompt, the citation check and the saved metadata work the same as for a planned turn.
 """
 
+import asyncio
 import hashlib
 import math
 import re
@@ -105,7 +106,10 @@ def _unit(vector: list[float]) -> list[float]:
     return [x / norm for x in vector] if norm else vector
 
 
-def load_examples(path: Path = EXAMPLES_PATH) -> tuple[str, int, list[tuple[RouteLabel, str]]]:
+Examples = tuple[str, int, list[tuple[RouteLabel, str]]]  # key, version, (label, text) pairs
+
+
+def load_examples(path: Path = EXAMPLES_PATH) -> Examples:
     raw = path.read_bytes()
     data = tomllib.loads(raw.decode("utf-8"))
     examples = [(label, str(text)) for label in RouteLabel for text in data.get(label.value, [])]
@@ -114,18 +118,48 @@ def load_examples(path: Path = EXAMPLES_PATH) -> tuple[str, int, list[tuple[Rout
 
 
 _index: ExampleIndex | None = None
+# The parsed file, reused while its size and modification time are unchanged: a question
+# costs one stat() instead of reading, parsing and hashing the file.
+_parsed: tuple[tuple[Path, int, int], Examples] | None = None
+_lock: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+
+
+def _current_examples() -> Examples:
+    global _parsed
+    path = EXAMPLES_PATH
+    stat = path.stat()
+    signature = (path, stat.st_size, stat.st_mtime_ns)
+    if _parsed is None or _parsed[0] != signature:
+        _parsed = (signature, load_examples(path))
+    return _parsed[1]
+
+
+def _embed_lock() -> asyncio.Lock:
+    """One lock per event loop (each test runs its own loop; the app runs one)."""
+    global _lock
+    loop = asyncio.get_running_loop()
+    if _lock is None or _lock[0] is not loop:
+        _lock = (loop, asyncio.Lock())
+    return _lock[1]
 
 
 async def example_index() -> ExampleIndex:
-    """The examples' vectors: one batched embedding call per process (and per file change).
-    Two questions arriving together before it exists may both embed; harmless."""
+    """The examples' vectors, embedded once per process in one batched call, and again only
+    when the examples file or the embedding model changes (both are in the key).
+
+    Questions arriving together wait for the same computation. If the embedding call fails,
+    the error goes to the caller (the planner then decides) and the next question tries again.
+    """
     global _index
-    key, version, examples = load_examples()
-    if _index is None or _index.key != key:
-        vectors = await embed_many([text for _, text in examples], kind="router_examples")
-        _index = ExampleIndex(key, version, [label for label, _ in examples], [_unit(v) for v in vectors])
-        log.info("router_examples_embedded", version=version, examples=len(examples))
-    return _index
+    key, version, examples = _current_examples()
+    if _index is not None and _index.key == key:
+        return _index
+    async with _embed_lock():
+        if _index is None or _index.key != key:  # someone else may have finished meanwhile
+            vectors = await embed_many([text for _, text in examples], kind="router_examples")
+            _index = ExampleIndex(key, version, [label for label, _ in examples], [_unit(v) for v in vectors])
+            log.info("router_examples_embedded", version=version, examples=len(examples))
+        return _index
 
 
 def route_scores(question_vector: list[float], index: ExampleIndex) -> dict[RouteLabel, float]:

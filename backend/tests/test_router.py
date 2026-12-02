@@ -2,11 +2,15 @@
 threshold fallback, and the graph paths they open."""
 
 import asyncio
+import os
+import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from app.agent import router
 from app.agent.citations import JudgeResult
 from app.agent.graph import graph
 from app.agent.nodes import retrieval, route
@@ -84,6 +88,83 @@ def test_route_score_is_the_mean_of_the_two_closest_examples() -> None:
     scores = route_scores([2.0, 0.0], index)  # not unit length: normalised first
     assert scores[G] == pytest.approx((1.0 + 0.6) / 2)
     assert scores[SEARCH] == pytest.approx(0.0)
+
+
+# ---------- example vectors: computed once per process ----------
+
+
+class FakeExampleEmbeddings:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        self.batches: list[int] = []  # number of texts per embedding call
+        self.fail = False
+        self.path = tmp_path / "router_examples.toml"
+        self.write('general = ["what is a mutex?"]\nneeds_search = ["emails from Dana"]\n')
+        monkeypatch.setattr(router, "EXAMPLES_PATH", self.path)
+        monkeypatch.setattr(router, "embed_many", self.embed_many)
+        monkeypatch.setattr(router, "_index", None)
+        monkeypatch.setattr(router, "_parsed", None)
+
+    def write(self, body: str) -> None:
+        self.path.write_text(f"version = {len(self.batches) + 1}\n{body}", encoding="utf-8")
+
+    async def embed_many(self, texts: list[str], kind: str = "document") -> list[list[float]]:
+        await asyncio.sleep(0.01)  # let concurrent callers pile up behind the first
+        if self.fail:
+            raise RuntimeError("embeddings down")
+        self.batches.append(len(texts))
+        return [[1.0, float(i)] for i in range(len(texts))]
+
+
+@pytest.fixture
+def example_embeddings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeExampleEmbeddings:
+    return FakeExampleEmbeddings(monkeypatch, tmp_path)
+
+
+async def test_router_examples_are_embedded_once_for_concurrent_and_later_questions(
+    example_embeddings: FakeExampleEmbeddings,
+) -> None:
+    indexes = await asyncio.gather(*(router.example_index() for _ in range(5)))
+    again = await router.example_index()
+
+    assert example_embeddings.batches == [2]  # one batched call for both examples
+    assert all(index is again for index in indexes)
+    assert again.labels == [G, SEARCH]
+
+
+async def test_router_examples_are_embedded_again_when_the_file_changes(
+    example_embeddings: FakeExampleEmbeddings,
+) -> None:
+    first = await router.example_index()
+    example_embeddings.write('general = ["what is a mutex?", "explain DNS"]\n')
+    os.utime(example_embeddings.path, ns=(time.time_ns(), time.time_ns() + 10**9))  # coarse clocks
+    second = await router.example_index()
+
+    assert example_embeddings.batches == [2, 2]
+    assert second.key != first.key and second.version == 2
+    assert await router.example_index() is second
+
+
+async def test_router_examples_are_keyed_by_the_embedding_model(
+    example_embeddings: FakeExampleEmbeddings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = await router.example_index()
+    monkeypatch.setattr(router, "EMBEDDING_MODEL", "another-embedding-model")
+    monkeypatch.setattr(router, "_parsed", None)
+
+    assert (await router.example_index()).key != first.key
+    assert len(example_embeddings.batches) == 2
+
+
+async def test_a_failed_example_embedding_is_retried_on_the_next_question(
+    example_embeddings: FakeExampleEmbeddings,
+) -> None:
+    example_embeddings.fail = True
+    with pytest.raises(RuntimeError):
+        await router.example_index()
+
+    example_embeddings.fail = False
+    index = await router.example_index()
+    assert example_embeddings.batches == [2] and index.labels == [G, SEARCH]
 
 
 def _decision(label: RouteLabel, accepted: bool = True) -> RouteDecision:
