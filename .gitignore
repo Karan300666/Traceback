@@ -22,6 +22,8 @@ wheels/
 .pytest_cache/
 .coverage
 htmlcov/
+# Latency benchmark questions and results (describe the user's own data)
+backend/bench/
 
 # ---------- Node / Next.js (frontend) ----------
 node_modules/
