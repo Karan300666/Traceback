@@ -3,7 +3,7 @@
 Workplace assistant: answers questions from the user's Gmail, Notion and Jira with verified
 citations and long-term memory.
 
-- `backend/`: FastAPI, SQLAlchemy (async), Alembic, LangGraph agent, Procrastinate jobs, Postgres + pgvector, Redis. Python 3.11, managed with `uv`.
+- `backend/`: FastAPI, SQLAlchemy (async), Alembic, LangGraph agent, Procrastinate jobs, Postgres + pgvector, Redis. Python 3.12, managed with `uv`; containerized with Docker (below).
 - `frontend/`: Next.js 16 (App Router), React 19, Tailwind 4, shadcn/Base UI. Managed with `pnpm`. Read `frontend/AGENTS.md` before writing Next.js code: this version differs from older docs.
 
 ## Commands
@@ -13,9 +13,25 @@ citations and long-term memory.
 | backend | `uv run uvicorn app.main:app --reload --port 8000 --timeout-graceful-shutdown 5` | API and WebSocket (the shutdown limit stops open browser sockets from stalling reloads) |
 | backend | `uv run python -m app.worker` | Background jobs (emails, memory, summaries) |
 | backend | `uv run alembic upgrade head` | Apply migrations |
-| backend | `uv run pytest` / `uv run ruff check src tests eval` / `uv run mypy src tests eval` | Checks (tests use the database in `DATABASE_URL`) |
-| backend | `uv run python -m eval.run` | Evaluation on the fake workspace, graded by an OpenAI model (README, "Evaluation"; costs money) |
+| backend | `uv run pytest` / `uv run ruff check src tests eval` / `uv run mypy src tests eval` | Checks (tests use the local Postgres and Redis containers, see "Tests") |
+| backend | `uv run python -m eval.run` | Evaluation on the fake workspace, graded by an OpenAI model (README, "Evaluation"; costs money). Not part of Docker: it keeps its own setup and is run manually by the user; never change or run it unasked |
+| repo root | `.\dev.ps1 up\|down\|logs [service]\|migrate\|test [args]\|check` (or `make ...`, same commands) | Local Docker stack (below) |
 | frontend | `pnpm dev` / `pnpm lint` / `pnpm build` | Dev server and checks |
+
+Never open, read or print `.env` files (`backend/.env`, `backend/.env.docker`, `frontend/.env.local`): they hold real secrets. Take variable names from `backend/.env.example`, `backend/.env.docker.example` and `backend/src/app/core/config.py`.
+
+## Docker (local stack)
+
+- `backend/Dockerfile` builds one image for the API and the worker; the command chooses which runs (default `uvicorn app.main:app --host 0.0.0.0 --port 8000`; worker `python -m app.worker`). Targets: `runtime` (default, production: venv with the app installed, `alembic/`, `scripts/apply_queue_schema.py`, non-root user `app`, `HEALTHCHECK` on `/health`) and `dev` (adds the dev group, editable install, used by compose). No `.env` file goes into the image (`backend/.dockerignore`); settings come from the environment. The image runs Python 3.12, like `backend/.python-version`.
+- `docker-compose.yml` (repo root, development only): `postgres` (`pgvector/pgvector:pg17`, volume `pgdata`, host port **5433**), `redis` (`redis:7-alpine`, host port **6380**), `api` (`--reload`, port 8000), `worker` (restarted by `watchfiles` on code changes), and `tools` (profile `tools`, for one-off commands). Services wait for Postgres and Redis to be healthy, and restart `unless-stopped` (after a crash, e.g. `watchfiles` failing on the Windows mount, or a Docker Desktop restart). Only `src`, `tests`, `scripts`, `alembic`, `eval` and `pyproject.toml` are mounted, never `backend/` as a whole, so `backend/.env` (Neon, Upstash) never reaches a container. `WATCHFILES_FORCE_POLLING` is on because Docker Desktop on Windows does not pass file events into containers.
+- Settings come from `backend/.env.docker` (copy of `backend/.env.docker.example`); compose always overrides `DATABASE_URL` (`postgresql+psycopg://…@postgres:5432/traceback`), `QUEUE_DATABASE_URL` (plain `postgresql://…`, as Procrastinate needs) and `REDIS_URL` (`redis://redis:6379/0`). Leave unused optional values commented out: an empty value loads as `""`, not as unset.
+- Migrations are a release step, never run on container start: `.\dev.ps1 migrate` runs `alembic upgrade head && python scripts/apply_queue_schema.py`. In production run the same command once per deploy with the `runtime` image, against Neon. Production keeps Neon and Upstash.
+- The frontend is not containerized (Vercel); run `pnpm dev` with `API_URL=http://localhost:8000`.
+- `check` in a container: ruff runs with `--ignore EXE002` (Docker Desktop shows files mounted from Windows as executable), and the mypy and ruff caches live in the `toolcache` volume (a cold mypy run takes minutes).
+
+## Tests
+
+`tests/conftest.py` points the app at `traceback_test` in the local Postgres container and at Redis database 1 of the local Redis container, whatever `DATABASE_URL` and `REDIS_URL` say (defaults `localhost:5433` and `localhost:6380`; the `tools` service sets `TEST_DATABASE_URL` / `TEST_REDIS_URL` to the compose hosts). It refuses a non-local host or a database name not ending in `_test`. Every run drops and recreates the database and runs `alembic upgrade head` (the queue schema is not needed). Required settings get dummy values, so tests need no secrets. Tests never touch Neon or Upstash: keep it that way. `.\dev.ps1 test` runs them in a container; `uv run pytest` on the host works too while the stack is up.
 
 ## Frontend environment (`frontend/.env.local`)
 

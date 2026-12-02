@@ -1,0 +1,30 @@
+# Secrets: settings come from the environment, never from a file in the image.
+.env
+.env.*
+*.pem
+token.json
+credentials.json
+client_secret*.json
+
+# Local environments, caches and build output
+.venv
+**/__pycache__
+**/*.py[oc]
+.mypy_cache
+.ruff_cache
+.pytest_cache
+build
+dist
+*.egg-info
+
+# Pins the host's Python; the image has its own
+.python-version
+
+# Not part of the backend image
+node_modules
+package.json
+pnpm-lock.yaml
+bench
+eval/results
+Dockerfile
+.dockerignore

@@ -1,5 +1,5 @@
 """The connection pool: idle connections are pinged before use, busy ones are not, and a dead
-one is replaced instead of failing the request. Uses the database in DATABASE_URL."""
+one is replaced instead of failing the request. Uses the test database (conftest.py)."""
 
 from typing import Any
 

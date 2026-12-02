@@ -1,0 +1,115 @@
+# Local development stack: API, worker, Postgres (pgvector) and Redis.
+# Production uses Neon and Upstash; this file is for development only.
+#
+#   .\dev.ps1 up        (or: make up)       start everything
+#   .\dev.ps1 migrate   (or: make migrate)  one-time setup, and after every new migration
+#   .\dev.ps1 test      (or: make test)     pytest against the traceback_test database
+#
+# Settings come from backend/.env.docker (copy backend/.env.docker.example). The database
+# and Redis URLs are set here and always point at these containers.
+
+x-backend: &backend
+  build:
+    context: ./backend
+    target: dev
+  image: traceback-backend:dev
+  # Come back after a crash (e.g. the file watcher failing on the Windows mount) and after
+  # Docker Desktop or the PC restarts; `down` still stops everything.
+  restart: unless-stopped
+  env_file:
+    - path: ./backend/.env.docker
+      required: true
+  environment: &backend-env
+    DATABASE_URL: postgresql+psycopg://traceback:traceback@postgres:5432/traceback
+    QUEUE_DATABASE_URL: postgresql://traceback:traceback@postgres:5432/traceback
+    REDIS_URL: redis://redis:6379/0
+    # Docker Desktop on Windows does not pass file change events into containers:
+    # poll instead, so the API reloads and the worker restarts on code changes.
+    WATCHFILES_FORCE_POLLING: "true"
+    # Kept in the toolcache volume: mypy is slow without its cache.
+    MYPY_CACHE_DIR: /app/.cache/mypy
+    RUFF_CACHE_DIR: /app/.cache/ruff
+  # Only the code is mounted, never backend/ as a whole: backend/.env (Neon, Upstash) and the
+  # host's .venv stay out of the container.
+  volumes:
+    - ./backend/src:/app/src
+    - ./backend/alembic:/app/alembic
+    - ./backend/alembic.ini:/app/alembic.ini:ro
+    - ./backend/scripts:/app/scripts
+    - ./backend/tests:/app/tests
+    - ./backend/eval:/app/eval:ro
+    - ./backend/pyproject.toml:/app/pyproject.toml:ro
+    - toolcache:/app/.cache
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: traceback
+      POSTGRES_PASSWORD: traceback
+      POSTGRES_DB: traceback
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U traceback -d traceback"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6380:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  api:
+    <<: *backend
+    command:
+      - uvicorn
+      - app.main:app
+      - --host=0.0.0.0
+      - --port=8000
+      - --reload
+      - --reload-dir=/app/src
+      - --timeout-graceful-shutdown=5
+    ports:
+      - "8000:8000"
+
+  worker:
+    <<: *backend
+    command: ["watchfiles", "--filter", "python", "python -m app.worker", "/app/src"]
+    healthcheck:
+      disable: true
+
+  # One-off commands (tests, checks, migrations): docker compose run --rm tools ...
+  tools:
+    <<: *backend
+    profiles: ["tools"]
+    restart: "no"
+    environment:
+      <<: *backend-env
+      TEST_DATABASE_URL: postgresql+psycopg://traceback:traceback@postgres:5432/traceback_test
+      TEST_REDIS_URL: redis://redis:6379/1
+    command: ["pytest"]
+    healthcheck:
+      disable: true
+
+volumes:
+  pgdata:
+  redisdata:
+  toolcache:

@@ -1,7 +1,7 @@
 """Safety checks of scripts/reset_ai_data.py.
 
-The deletion itself is not run here: it removes ALL memories and conversations, and the tests
-use the shared dev database.
+The deletion itself is not run here: it removes ALL memories and conversations, which other
+tests running at the same time may still be using.
 """
 
 import importlib.util

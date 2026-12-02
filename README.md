@@ -4,6 +4,59 @@ A workplace assistant that answers questions from your Gmail, Notion and Jira wi
 citations and long-term memory. `backend/` is the FastAPI service and LangGraph agent,
 `frontend/` the Next.js app; see `CLAUDE.md` for setup and commands.
 
+## Run locally with Docker Desktop (Windows)
+
+The backend runs in Docker: API, background worker, Postgres with pgvector, and Redis. The
+frontend runs on the host with `pnpm` (it deploys to Vercel, not in a container). Production uses
+Neon and Upstash instead of the local Postgres and Redis.
+
+**Once:**
+
+1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) with the WSL 2
+   backend, and start it.
+2. Create the backend settings and fill in at least `OPENAI_API_KEY`, `AUTH_SECRET`,
+   `INTERNAL_API_KEY`, `ENCRYPTION_KEYS` and the Google client values (the file explains how to
+   generate the secrets):
+   ```powershell
+   Copy-Item backend\.env.docker.example backend\.env.docker
+   ```
+   Database and Redis URLs need no change: compose points them at the containers.
+3. Start the stack and set up the database (migrations plus the job queue's schema):
+   ```powershell
+   .\dev.ps1 up
+   .\dev.ps1 migrate
+   ```
+4. In `frontend/.env.local`, set `API_URL=http://localhost:8000`,
+   `NEXT_PUBLIC_WS_URL=ws://localhost:8000/ws/chat`, and the same `INTERNAL_API_KEY` and
+   `AUTH_SECRET` as in `backend/.env.docker`. Then run `pnpm dev` in `frontend/` and open
+   http://localhost:3000 (not `127.0.0.1`: the backend accepts WebSockets only from
+   `FRONTEND_ORIGIN`).
+
+**Every day** (`make` has the same commands, for macOS and Linux):
+
+| Command | What it does |
+|---|---|
+| `.\dev.ps1 up` | Build and start everything; the API reloads and the worker restarts on code changes |
+| `.\dev.ps1 down` | Stop (data stays in the `pgdata` volume; `docker compose down -v` deletes it) |
+| `.\dev.ps1 logs worker` | Follow a service's logs (`api`, `worker`, `postgres`, `redis`; none for all) |
+| `.\dev.ps1 migrate` | Apply new migrations and the queue schema |
+| `.\dev.ps1 test -k jira` | Run pytest in a container, against its own `traceback_test` database |
+| `.\dev.ps1 check` | ruff, mypy and pytest |
+
+If the app says it could not reach the server, check `docker compose ps`: every service should be
+`Up`. Services restart on their own after a crash or a Docker Desktop restart; if they are stuck
+(for example after the PC shut down mid-run), `.\dev.ps1 down` then `.\dev.ps1 up` recreates them
+without losing data.
+
+From the host, Postgres is at `localhost:5433` (user, password and database `traceback`) and Redis
+at `localhost:6380`. If PowerShell refuses to run the script, allow local scripts once with
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+
+**Deploying:** build `backend/Dockerfile` (default target `runtime`). Run the API with the image's
+default command and the worker with `python -m app.worker`. Run migrations once per deploy as a
+release step, never when a container starts:
+`sh -c "alembic upgrade head && python scripts/apply_queue_schema.py"`.
+
 ## Evaluation
 
 The evaluation measures the current pipeline on a fake workspace, so its results can be shared
