@@ -18,13 +18,18 @@ log = structlog.get_logger()
 
 
 class EmailSendError(Exception):
-    pass
+    """Resend's error type and HTTP status only: its message can contain the recipient's address."""
+
+    def __init__(self, error_type: str, status: str | None = None) -> None:
+        super().__init__(error_type if status is None else f"{error_type} (HTTP {status})")
+        self.error_type = error_type
+        self.status = status
 
 
 def _send_sync(to: str, content: EmailContent) -> None:
     settings = get_settings()
     if settings.resend_api_key is None:
-        raise EmailSendError("RESEND_API_KEY is not configured")
+        raise EmailSendError("not_configured")
     resend.api_key = settings.resend_api_key.get_secret_value()
     params: resend.Emails.SendParams = {
         "from": settings.email_from,
@@ -36,14 +41,21 @@ def _send_sync(to: str, content: EmailContent) -> None:
     try:
         resend.Emails.send(params)
     except ResendError as exc:
-        raise EmailSendError(str(exc)) from exc
+        # e.g. validation_error (HTTP 403): the test sender onboarding@resend.dev only delivers to
+        # the Resend account's own address. See resend.com/docs/api-reference/errors.
+        raise EmailSendError(exc.error_type or "unknown", str(exc.code)) from None
 
 
 async def send_email(to: str, content: EmailContent) -> None:
     try:
         await asyncio.to_thread(_send_sync, to, content)
-    except EmailSendError:
-        log.error("email_send_failed", subject=content.subject.split(" ")[-1])  # never log addresses or codes
+    except EmailSendError as exc:
+        log.error(  # never log addresses or codes
+            "email_send_failed",
+            subject=content.subject.split(" ")[-1],
+            error_type=exc.error_type,
+            status=exc.status,
+        )
         raise
 
 
