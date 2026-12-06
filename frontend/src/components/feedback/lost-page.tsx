@@ -4,11 +4,11 @@ import type { CSSProperties } from "react";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-import styles from "./lost-page.module.css";
 
 /**
  * 404 page: a giant "404" with a lost sock floating in the zero, a scrolling banner and a joke.
- * A Server Component with CSS animations only (the root not-found is sent with every page).
+ * A Server Component with CSS animations only (the root not-found is sent with every page);
+ * its styles are the lost-* classes in app/globals.css.
  */
 
 interface Action {
@@ -54,29 +54,29 @@ export function LostPage({ title, banner, headline, joke, primary, secondary, fu
   return (
     <Root
       className={cn(
-        styles.root,
+        "lost-root",
         "flex flex-col items-center justify-center gap-10 py-14 text-center",
         fullPage ? "min-h-svh" : "min-h-0 flex-1 overflow-y-auto",
       )}
     >
       <h1>
         <span className="sr-only">{title}</span>
-        <span aria-hidden="true" className={styles.digits}>
-          <span className={styles.digit} style={{ "--d": 0 } as Vars}>
+        <span aria-hidden="true" className="lost-digits">
+          <span className="lost-digit" style={{ "--d": 0 } as Vars}>
             <span>4</span>
           </span>
-          <span className={cn(styles.digit, styles.zero)} style={{ "--d": 1 } as Vars}>
+          <span className="lost-digit lost-zero" style={{ "--d": 1 } as Vars}>
             <span>0</span>
-            <Sock className={styles.sock} />
+            <Sock className="lost-sock" />
           </span>
-          <span className={styles.digit} style={{ "--d": 2 } as Vars}>
+          <span className="lost-digit" style={{ "--d": 2 } as Vars}>
             <span>4</span>
           </span>
         </span>
       </h1>
 
-      <div aria-hidden="true" className={cn(styles.band, "py-2.5 font-heading text-sm font-semibold tracking-widest uppercase sm:text-base")}>
-        <div className={styles.track}>
+      <div aria-hidden="true" className="lost-band py-2.5 font-heading text-sm font-semibold tracking-widest uppercase sm:text-base">
+        <div className="lost-track">
           {items.map((item, i) => (
             <span key={i} className="flex items-center gap-6 pr-6">
               {item}
@@ -87,13 +87,13 @@ export function LostPage({ title, banner, headline, joke, primary, secondary, fu
       </div>
 
       <div className="flex max-w-2xl flex-col items-center gap-4 px-4">
-        <p className={cn(styles.later, "font-heading text-2xl font-semibold tracking-tight text-balance sm:text-4xl")} style={{ "--n": 0 } as Vars}>
+        <p className="lost-later font-heading text-2xl font-semibold tracking-tight text-balance sm:text-4xl" style={{ "--n": 0 } as Vars}>
           {headline}
         </p>
-        <p className={cn(styles.later, "max-w-lg text-muted-foreground text-pretty")} style={{ "--n": 1 } as Vars}>
+        <p className="lost-later max-w-lg text-muted-foreground text-pretty" style={{ "--n": 1 } as Vars}>
           {joke}
         </p>
-        <div className={cn(styles.later, "mt-2 flex flex-wrap justify-center gap-3")} style={{ "--n": 2 } as Vars}>
+        <div className="lost-later mt-2 flex flex-wrap justify-center gap-3" style={{ "--n": 2 } as Vars}>
           <Link href={primary.href} className={cn(buttonVariants({ size: "lg" }), "px-5")}>
             {primary.label}
           </Link>

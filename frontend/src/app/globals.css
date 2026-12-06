@@ -578,3 +578,148 @@ html[data-sidebar-resizing] [data-slot="sidebar-container"] {
   55% { transform: scaleY(1); transform-origin: bottom; }
   100% { transform: scaleY(0); transform-origin: bottom; }
 }
+
+/*
+ * The 404 poster (components/feedback/lost-page.tsx): giant "4 0 4" whose zero is an outline
+ * with a lost sock floating inside, a tilted scrolling banner, and the joke. CSS only, and here
+ * rather than in a CSS module: the root not-found belongs to the root layout, so Next.js would
+ * preload a separate stylesheet on every page and the browser would warn that it went unused.
+ * Base styles are the final state (reduced motion).
+ */
+
+.lost-root {
+  container-type: inline-size;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+/* A faint dot grid that fades out towards the edges. */
+.lost-root::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image: radial-gradient(color-mix(in srgb, var(--foreground) 14%, transparent) 1px, transparent 1.4px);
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse at 50% 40%, black 30%, transparent 72%);
+}
+
+.lost-digits {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-space-grotesk), sans-serif;
+  font-weight: 700;
+  line-height: 0.8;
+  letter-spacing: -0.06em;
+  font-size: clamp(6.5rem, 30cqw, 19rem);
+}
+
+.lost-digit {
+  display: inline-block;
+  animation: lp-rise 900ms cubic-bezier(0.2, 0.9, 0.25, 1.15) calc(var(--d) * 110ms) both;
+}
+
+/* A little wiggle when the pointer touches a digit. */
+.lost-digit > span {
+  display: inline-block;
+}
+
+.lost-digit:hover > span {
+  animation: lp-wiggle 600ms ease-in-out;
+}
+
+.lost-zero {
+  position: relative;
+  color: transparent;
+  -webkit-text-stroke: max(2px, 0.012em) var(--foreground);
+}
+
+.lost-sock {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0.36em;
+  height: auto;
+  translate: -50% -46%;
+  animation: lp-float 4.5s ease-in-out infinite;
+}
+
+.lost-band {
+  width: 120%;
+  margin-left: -10%;
+  rotate: -3deg;
+  overflow: hidden;
+  white-space: nowrap;
+  background: var(--brand-violet);
+  color: #09090b;
+  animation: lp-band 700ms cubic-bezier(0.2, 0.9, 0.3, 1) 450ms both;
+}
+
+.lost-track {
+  display: inline-flex;
+  animation: lp-marquee 22s linear infinite;
+}
+
+.lost-later {
+  animation: lp-fade 600ms ease-out calc(700ms + var(--n, 0) * 120ms) both;
+}
+
+@keyframes lp-rise {
+  from {
+    opacity: 0;
+    transform: translateY(40%) rotate(-8deg);
+  }
+}
+
+@keyframes lp-wiggle {
+  25% {
+    transform: rotate(-8deg) translateY(-4%);
+  }
+  55% {
+    transform: rotate(6deg);
+  }
+  80% {
+    transform: rotate(-3deg);
+  }
+}
+
+@keyframes lp-float {
+  0%,
+  100% {
+    transform: translateY(-6%) rotate(-12deg);
+  }
+  50% {
+    transform: translateY(6%) rotate(10deg);
+  }
+}
+
+@keyframes lp-band {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes lp-marquee {
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes lp-fade {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lost-root *,
+  .lost-digit:hover > span {
+    animation: none !important;
+  }
+}
