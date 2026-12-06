@@ -17,8 +17,7 @@ import { redirectToUnavailable } from "@/lib/server/unavailable";
 import { getCurrentUser } from "@/lib/server/user";
 
 /**
- * With Cache Components, reading the session outside <Suspense> is a build error, so the
- * static shell is the loading screen and everything that needs the session streams in behind it.
+ * The loading screen is sent at once and everything that needs the session streams in behind it.
  */
 export default function AppLayout({ children }: { children: ReactNode }) {
   return (

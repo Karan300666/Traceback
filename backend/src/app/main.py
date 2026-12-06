@@ -7,7 +7,9 @@ from fastapi import FastAPI
 
 from app.agent.router import example_index
 from app.api.routes import auth, chat, connections, conversations, health, memories, ws
+from app.core.config import get_settings, is_production
 from app.core.observability import instrument_api, setup_observability
+from app.core.security_headers import SecurityHeadersMiddleware
 from app.db.session import engine
 from app.jobs.queue import queue
 
@@ -34,8 +36,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await engine.dispose()
 
 
-app = FastAPI(title="Traceback API", version="0.1.0", lifespan=lifespan)
+# The interactive docs and the OpenAPI schema are for development only.
+_docs = not is_production(get_settings().environment)
+app = FastAPI(
+    title="Traceback API",
+    version="0.1.0",
+    lifespan=lifespan,
+    docs_url="/docs" if _docs else None,
+    redoc_url="/redoc" if _docs else None,
+    openapi_url="/openapi.json" if _docs else None,
+)
 instrument_api(app)
+app.add_middleware(SecurityHeadersMiddleware)
 app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(chat.router)

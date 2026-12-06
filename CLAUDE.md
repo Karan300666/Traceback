@@ -10,13 +10,13 @@ citations and long-term memory.
 
 | Where | Command | Purpose |
 |---|---|---|
-| backend | `uv run uvicorn app.main:app --reload --port 8000 --timeout-graceful-shutdown 5` | API and WebSocket (the shutdown limit stops open browser sockets from stalling reloads) |
+| backend | `uv run uvicorn app.main:app --reload --port 8000 --timeout-graceful-shutdown 5 --no-server-header` | API and WebSocket (the shutdown limit stops open browser sockets from stalling reloads) |
 | backend | `uv run python -m app.worker` | Background jobs (emails, memory, summaries) |
 | backend | `uv run alembic upgrade head` | Apply migrations |
 | backend | `uv run pytest` / `uv run ruff check src tests eval` / `uv run mypy src tests eval` | Checks (tests use the local Postgres and Redis containers, see "Tests") |
 | backend | `uv run python -m eval.run` | Evaluation on the fake workspace, graded by an OpenAI model (README, "Evaluation"; costs money). Not part of Docker: it keeps its own setup and is run manually by the user; never change or run it unasked |
 | repo root | `.\dev.ps1 up\|down\|logs [service]\|migrate\|test [args]\|check` (or `make ...`, same commands) | Local Docker stack (below) |
-| frontend | `pnpm dev` / `pnpm lint` / `pnpm build` | Dev server and checks |
+| frontend | `pnpm dev` / `pnpm lint` / `pnpm build` / `pnpm test` | Dev server and checks (`pnpm test`: Node's built-in test runner on `src/**/*.test.ts`, no test library) |
 
 Never open, read or print `.env` files (`backend/.env`, `backend/.env.docker`, `frontend/.env.local`): they hold real secrets. Take variable names from `backend/.env.example`, `backend/.env.docker.example` and `backend/src/app/core/config.py`.
 
@@ -45,16 +45,26 @@ Never open, read or print `.env` files (`backend/.env`, `backend/.env.docker`, `
 | `LOGFIRE_TOKEN` | **yes** | Pydantic Logfire write token. Optional: without it the Next.js server sends no traces. Server only (`src/instrumentation.ts`, and the `/telemetry/v1/traces` route that forwards browser traces). |
 | `NEXT_PUBLIC_LOGFIRE_BROWSER` | no | `on` enables browser tracing (`src/instrumentation-client.ts`): only the `chat_reply_client` span. Off when unset. |
 
+| `CSP_REPORT_ONLY` | no | `true` (default) sends the CSP as `Content-Security-Policy-Report-Only`; `false` enforces it. Read per request by the proxy. |
 | `OPERATOR_NAME`, `OPERATOR_ADDRESS`, `PRIVACY_CONTACT_EMAIL`, `HOSTING_PROVIDERS`, `DATA_REGION`, `BACKUP_RETENTION`, `LOG_RETENTION` | no | Facts shown on `/privacy` and `/terms` that the code cannot know (`src/lib/legal.ts`). Unset shows a visible `[NAME not set]` marker. Read at build time: rebuild after changing. |
 
 `NEXT_PUBLIC_*` values are inlined into the browser bundle at build time: never put a secret in one, and rebuild after changing it.
 
 ## Privacy Policy and Terms (`/privacy`, `/terms`)
 
-- Static, public, indexable pages in `frontend/src/app/(marketing)/{privacy,terms}/page.tsx`, rendered by `components/legal/legal-page.tsx` (table of contents, section anchors, version and date). Their URLs are registered with Google, Notion and Atlassian: never move or rename them, and keep them out of the proxy matcher.
+- Public, indexable pages (rendered on request, like every page) in `frontend/src/app/(marketing)/{privacy,terms}/page.tsx`, rendered by `components/legal/legal-page.tsx` (table of contents, section anchors, version and date). Their URLs are registered with Google, Notion and Atlassian: never move or rename them, and keep them out of the proxy's session paths (`SESSION_PREFIXES` / `SESSION_EXACT`).
 - Linked from the site footer, the auth pages' footer, the signup form ("By creating an account you agree to ..."; no checkbox, nothing stored), the Connections page (data note) and the Settings layout.
 - Every statement about data must match the code. When a change affects what is stored, read, sent to a provider, logged, kept or deleted (models, tools, `llm.py`, jobs, `maintenance.py`, observability, cookies, account deletion), update `/privacy` and bump `PRIVACY_VERSION` / `PRIVACY_UPDATED` in `src/lib/legal.ts` (same for the terms). A new use of Google, Notion or Atlassian data needs the users' consent first.
 - The Google section quotes the Limited Use statement and requirements verbatim from the Google Workspace API User Data and Developer Policy, and the AI section quotes OpenAI's API data documentation: re-check both pages before changing that wording. Never invent operator facts: add a `LEGAL_FACTS` entry instead.
+
+## Security headers
+
+- **Frontend CSP** (`frontend/src/proxy.ts`, string built by `src/lib/security/csp.ts`, tested in `csp.test.ts`): a fresh nonce per request (16 random bytes, base64), set as `x-nonce` and as the CSP on the request (Next.js reads the nonce from it and adds it to its own scripts) and as the CSP on the response, plus `Reporting-Endpoints`. The proxy runs on every path except `_next/static`, `_next/image`, `favicon.ico` and files with an extension; the session check and silent refresh run only for `SESSION_PREFIXES` / `SESSION_EXACT` (the proxy's paths before the CSP), every other page just gets the CSP.
+- Nonces need every page rendered on request: the root layout reads `headers()` (and passes the nonce to `next-themes`, whose inline theme script needs it), and `cacheComponents` / `partialPrefetching` stay off (their prebuilt shells cannot carry a nonce). Pass the nonce to any future `<Script>` or inline `<script>`.
+- **Any new external origin the browser loads or calls (script, API, WebSocket, image, font, frame) must be added to `csp.ts`**, or it is blocked once the CSP is enforced. Today the only one is the WebSocket origin from `NEXT_PUBLIC_WS_URL`; the browser never calls `API_URL`, and browser traces go through our own `/telemetry/v1/traces`. `style-src` keeps `'unsafe-inline'` (React SSR, Motion and GSAP write style attributes).
+- `CSP_REPORT_ONLY` (default `true`) chooses `Content-Security-Policy-Report-Only`. Reports go to `frontend/src/app/csp-report/route.ts` (`report-uri` and `report-to`): it logs only the directive, the blocked origin (or `inline` / `eval`) and the page path, as a `csp_violation` console line and a `csp_violation` span (Logfire, when `LOGFIRE_TOKEN` is set). Bodies over 16 KB are refused; 30 reports a minute per client and 300 in all, in memory per server instance.
+- **Other frontend headers** (`frontend/next.config.ts` `headers()`, also on static files): `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, and HSTS (`max-age=63072000; includeSubDomains`, no `preload`) in production. `Referrer-Policy: no-referrer` on pages whose URL carries a secret (`NO_REFERRER_PATHS`: `/verify-email`, `/reset-password`, the Google and connect OAuth callbacks): add any new page with a token in its URL there. `poweredByHeader: false`.
+- **Backend** (`backend/src/app/core/security_headers.py`, plain ASGI middleware, HTTP only): `nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, HSTS when `ENVIRONMENT` is production, and `Cache-Control: no-store` on `/auth/*` and on every request with an `Authorization` header. `/docs`, `/redoc` and `/openapi.json` exist only outside production and get no CSP (Swagger UI needs its CDN and inline script). Unhandled 500s come from Starlette's outermost error handler and carry none of these headers. uvicorn runs with `--no-server-header` (Dockerfile, compose). Tests: `tests/test_security_headers.py`.
 
 ## AI provider (OpenAI)
 

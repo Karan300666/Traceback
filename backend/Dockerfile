@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
 # One image for the API and the worker; the command chooses which one runs:
-#   API (default): uvicorn app.main:app --host 0.0.0.0 --port 8000
+#   API (default): uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-server-header
 #   worker:        python -m app.worker
 #   release step:  sh -c "alembic upgrade head && python scripts/apply_queue_schema.py"
 #
@@ -57,7 +57,7 @@ COPY --chown=app:app eval ./eval
 # ruff, mypy and pytest write their caches into /app (compose keeps .cache in a volume).
 RUN mkdir /app/.cache && chown app:app /app /app/.cache
 USER app
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-server-header"]
 
 FROM base AS runtime
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
@@ -65,4 +65,4 @@ COPY --chown=app:app alembic.ini ./
 COPY --chown=app:app alembic ./alembic
 COPY --chown=app:app scripts/apply_queue_schema.py ./scripts/
 USER app
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-server-header"]

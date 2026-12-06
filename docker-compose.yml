@@ -87,6 +87,7 @@ services:
       - --reload
       - --reload-dir=/app/src
       - --timeout-graceful-shutdown=5
+      - --no-server-header
     ports:
       - "8000:8000"
 
