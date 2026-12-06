@@ -127,8 +127,9 @@ export function SourcesSection() {
       aria-labelledby="sources-title"
       className="relative"
     >
-      <div data-sources-pin className="relative h-svh overflow-hidden">
-        <div className="absolute top-24 left-6 z-10 max-w-xs sm:left-10">
+      <div data-sources-pin className="relative flex h-svh flex-col overflow-hidden">
+        {/* Its own row above the track, so the sliding cards never pass over it. */}
+        <div className="relative z-10 shrink-0 px-6 pt-24 sm:px-10 [@media(max-height:760px)]:pt-16">
           <p
             data-scramble
             className="text-sm font-medium text-muted-foreground"
@@ -137,7 +138,7 @@ export function SourcesSection() {
           </p>
           <h2
             id="sources-title"
-            className="mt-3 text-3xl font-semibold sm:text-4xl"
+            className="mt-3 text-3xl font-semibold sm:text-4xl [@media(max-height:760px)]:mt-1 [@media(max-height:760px)]:text-3xl"
           >
             Three apps. One question.
           </h2>
@@ -153,14 +154,14 @@ export function SourcesSection() {
 
         <div
           data-sources-track
-          className="flex h-full w-max items-center gap-[5vw] pr-[8vw] pl-[45vw]"
+          className="flex min-h-0 w-max flex-1 items-center gap-[5vw] pr-[8vw] pl-[45vw]"
         >
           {SOURCE_PANELS.map((panel) => (
             <article
               key={panel.source}
               data-source-panel
               data-name={panel.name}
-              className="w-[min(80vw,30rem)] shrink-0 rounded-[2rem] border bg-card/85 p-7 shadow-xl shadow-black/5 backdrop-blur-sm sm:p-9 dark:shadow-black/40"
+              className="w-[min(80vw,30rem)] shrink-0 rounded-[2rem] border bg-card/85 p-7 shadow-xl shadow-black/5 backdrop-blur-sm sm:p-9 [@media(max-height:760px)]:p-6 dark:shadow-black/40"
             >
               <div className="flex items-center justify-between">
                 <SourceGlyph source={panel.source} className="size-11" />
@@ -168,9 +169,9 @@ export function SourcesSection() {
                   {panel.number}
                 </span>
               </div>
-              <h3 className="mt-8 text-5xl font-semibold">{panel.name}</h3>
+              <h3 className="mt-8 text-5xl font-semibold [@media(max-height:760px)]:mt-4 [@media(max-height:760px)]:text-4xl">{panel.name}</h3>
               <p className="mt-3 text-muted-foreground">{panel.body}</p>
-              <ul className="mt-8 space-y-2">
+              <ul className="mt-8 space-y-2 [@media(max-height:760px)]:mt-4">
                 {panel.items.map((item) => (
                   <li
                     key={item.title}
