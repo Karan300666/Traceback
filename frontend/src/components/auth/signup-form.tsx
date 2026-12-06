@@ -26,6 +26,7 @@ import {
 
 const FIELD_ORDER: SignupField[] = ["name", "email", "password"];
 import { AuthDivider, GoogleButton } from "@/components/auth/google-button";
+import { PRIVACY_PATH, TERMS_PATH } from "@/lib/legal";
 
 export function SignupForm() {
   const formRef = useRef<HTMLFormElement>(null);
@@ -140,6 +141,17 @@ export function SignupForm() {
                 </StaggerItem>
                 <StaggerItem>
                   <SubmitButton pending={pending}>Create account</SubmitButton>
+                  <p className="mt-3 text-center text-xs text-muted-foreground">
+                    By creating an account you agree to the{" "}
+                    <Link href={TERMS_PATH} className={authLinkClass}>
+                      Terms
+                    </Link>{" "}
+                    and the{" "}
+                    <Link href={PRIVACY_PATH} className={authLinkClass}>
+                      Privacy Policy
+                    </Link>
+                    .
+                  </p>
                 </StaggerItem>
               </form>
 

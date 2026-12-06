@@ -8,6 +8,7 @@ import { RollText } from "@/components/home/roll-text";
 import { ModeToggle } from "@/components/mode-toggle";
 import { useScrollTo } from "@/hooks/use-scroll-to";
 import { gsap, SplitText, useGSAP } from "@/lib/gsap";
+import { PRIVACY_PATH, TERMS_PATH } from "@/lib/legal";
 
 const LINK =
   "group w-fit text-sm text-muted-foreground transition-colors hover:text-foreground";
@@ -51,7 +52,7 @@ export function SiteFooter() {
       data-scene="footer"
       className="relative overflow-hidden border-t"
     >
-      <div className="mx-auto grid max-w-7xl gap-12 px-6 pt-20 pb-12 md:grid-cols-[2fr_1fr_1fr]">
+      <div className="mx-auto grid max-w-7xl gap-12 px-6 pt-20 pb-12 md:grid-cols-[2fr_1fr_1fr_1fr]">
         <div>
           <Logo className="text-lg" />
           <p className="mt-4 max-w-sm text-muted-foreground">
@@ -79,6 +80,15 @@ export function SiteFooter() {
           </Link>
           <Link href="/signup" className={LINK}>
             <RollText>Create account</RollText>
+          </Link>
+        </div>
+        <div className="flex flex-col gap-3">
+          <p className="text-sm font-medium">Legal</p>
+          <Link href={PRIVACY_PATH} className={LINK}>
+            <RollText>Privacy Policy</RollText>
+          </Link>
+          <Link href={TERMS_PATH} className={LINK}>
+            <RollText>Terms of Service</RollText>
           </Link>
         </div>
       </div>

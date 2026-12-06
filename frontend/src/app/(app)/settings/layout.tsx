@@ -1,6 +1,8 @@
+import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { SettingsNav } from "@/components/settings/settings-nav";
+import { PRIVACY_PATH, TERMS_PATH } from "@/lib/legal";
 
 export default function SettingsLayout({ children }: { children: ReactNode }) {
   return (
@@ -10,6 +12,14 @@ export default function SettingsLayout({ children }: { children: ReactNode }) {
       <div className="mx-auto max-w-2xl space-y-6 px-4 py-6 sm:py-10">
         <SettingsNav />
         {children}
+        <footer className="flex gap-4 border-t pt-4 text-xs text-muted-foreground">
+          <Link href={PRIVACY_PATH} className="underline-offset-4 hover:text-foreground hover:underline">
+            Privacy Policy
+          </Link>
+          <Link href={TERMS_PATH} className="underline-offset-4 hover:text-foreground hover:underline">
+            Terms of Service
+          </Link>
+        </footer>
       </div>
     </div>
   );

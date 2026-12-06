@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
 import { FormAlert } from "@/components/auth/form-alert";
 import { SourceGlyph } from "@/components/home/story-panels";
@@ -9,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import type { JiraSite } from "@/lib/actions/connections";
 import { ATLASSIAN_APPS_URL, CONNECT_ERRORS, CONNECTABLE_PROVIDERS, PROVIDER_INFO } from "@/lib/connections";
+import { PRIVACY_PATH } from "@/lib/legal";
 import { safeHttpUrl } from "@/lib/safe-url";
 import { authedGet, isBackendDown } from "@/lib/server/api";
 import { getSession } from "@/lib/server/session";
@@ -72,6 +74,30 @@ export default async function ConnectionsPage({ searchParams }: { searchParams: 
         <h1 className="text-3xl font-semibold">Connections</h1>
         <p className="text-muted-foreground">Choose which apps Traceback can search when you ask a question.</p>
       </div>
+
+      <section aria-labelledby="data-note-title" className="rounded-xl border bg-muted/40 p-4 text-sm text-muted-foreground">
+        <h2 id="data-note-title" className="font-medium text-foreground">
+          What Traceback reads, and where it goes
+        </h2>
+        <ul className="mt-2 list-disc space-y-1 pl-5">
+          <li>
+            Only when you ask a question, Traceback searches your connected apps live, read-only: emails in Gmail
+            (subject, sender, date, text), the Notion pages you choose to share, and issues on your Jira site.
+          </li>
+          <li>
+            Your question and the relevant excerpts are sent to OpenAI to write the answer. The excerpts an answer cites
+            are saved with the conversation so you can check them later.
+          </li>
+          <li>Nothing is sold, used for ads or used to train AI models. Disconnect any time below.</li>
+        </ul>
+        <p className="mt-2">
+          Details in the{" "}
+          <Link href={PRIVACY_PATH} className="font-medium text-foreground underline underline-offset-4">
+            Privacy Policy
+          </Link>
+          .
+        </p>
+      </section>
 
       <FormAlert variant={banner?.variant ?? "error"} message={banner?.message ?? null} />
       {result && !result.ok && (

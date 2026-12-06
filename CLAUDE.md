@@ -45,7 +45,16 @@ Never open, read or print `.env` files (`backend/.env`, `backend/.env.docker`, `
 | `LOGFIRE_TOKEN` | **yes** | Pydantic Logfire write token. Optional: without it the Next.js server sends no traces. Server only (`src/instrumentation.ts`, and the `/telemetry/v1/traces` route that forwards browser traces). |
 | `NEXT_PUBLIC_LOGFIRE_BROWSER` | no | `on` enables browser tracing (`src/instrumentation-client.ts`): only the `chat_reply_client` span. Off when unset. |
 
+| `OPERATOR_NAME`, `OPERATOR_ADDRESS`, `PRIVACY_CONTACT_EMAIL`, `HOSTING_PROVIDERS`, `DATA_REGION`, `BACKUP_RETENTION`, `LOG_RETENTION` | no | Facts shown on `/privacy` and `/terms` that the code cannot know (`src/lib/legal.ts`). Unset shows a visible `[NAME not set]` marker. Read at build time: rebuild after changing. |
+
 `NEXT_PUBLIC_*` values are inlined into the browser bundle at build time: never put a secret in one, and rebuild after changing it.
+
+## Privacy Policy and Terms (`/privacy`, `/terms`)
+
+- Static, public, indexable pages in `frontend/src/app/(marketing)/{privacy,terms}/page.tsx`, rendered by `components/legal/legal-page.tsx` (table of contents, section anchors, version and date). Their URLs are registered with Google, Notion and Atlassian: never move or rename them, and keep them out of the proxy matcher.
+- Linked from the site footer, the auth pages' footer, the signup form ("By creating an account you agree to ..."; no checkbox, nothing stored), the Connections page (data note) and the Settings layout.
+- Every statement about data must match the code. When a change affects what is stored, read, sent to a provider, logged, kept or deleted (models, tools, `llm.py`, jobs, `maintenance.py`, observability, cookies, account deletion), update `/privacy` and bump `PRIVACY_VERSION` / `PRIVACY_UPDATED` in `src/lib/legal.ts` (same for the terms). A new use of Google, Notion or Atlassian data needs the users' consent first.
+- The Google section quotes the Limited Use statement and requirements verbatim from the Google Workspace API User Data and Developer Policy, and the AI section quotes OpenAI's API data documentation: re-check both pages before changing that wording. Never invent operator facts: add a `LEGAL_FACTS` entry instead.
 
 ## AI provider (OpenAI)
 

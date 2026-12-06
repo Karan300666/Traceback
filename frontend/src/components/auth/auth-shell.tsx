@@ -10,6 +10,7 @@ import { SignupForm } from "@/components/auth/signup-form";
 import { VerifyEmailFlow } from "@/components/auth/verify-email-flow";
 import { Logo } from "@/components/brand/logo";
 import { ModeToggle } from "@/components/mode-toggle";
+import { PRIVACY_PATH, TERMS_PATH } from "@/lib/legal";
 
 type Mode = "login" | "signup" | "verify" | "forgot" | "reset";
 
@@ -100,6 +101,14 @@ export function AuthShell() {
 
       <footer className="border-t border-foreground/[0.06] px-5 py-4 text-center text-xs text-muted-foreground sm:px-8">
         Read-only access to your tools <span aria-hidden="true">·</span> Every answer links to its source
+        <span className="mt-2 flex justify-center gap-4 sm:mt-0 sm:ml-4 sm:inline-flex">
+          <Link href={PRIVACY_PATH} className="underline-offset-4 hover:text-foreground hover:underline">
+            Privacy Policy
+          </Link>
+          <Link href={TERMS_PATH} className="underline-offset-4 hover:text-foreground hover:underline">
+            Terms of Service
+          </Link>
+        </span>
       </footer>
     </div>
   );
