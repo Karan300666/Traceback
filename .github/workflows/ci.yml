@@ -1,0 +1,203 @@
+# Checks the backend, the frontend and the backend image on every push and pull request to main.
+# Needs no repository secrets: every credential below is a dummy or a throwaway generated per run.
+# Tests never reach OpenAI, Google, Notion, Jira, Resend or Logfire (they are faked in the tests,
+# and conftest.py forces LOGFIRE_TOKEN=""). The eval benchmark (backend/eval) is not run here.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+
+    services:
+      # Same images as docker-compose.yml.
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: traceback
+          POSTGRES_PASSWORD: traceback
+          POSTGRES_DB: traceback
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U traceback -d traceback"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+
+    env:
+      # The migration step uses the service's own `traceback` database; tests drop, recreate and
+      # migrate `traceback_test` themselves (tests/conftest.py) and use Redis database 1.
+      DATABASE_URL: postgresql+psycopg://traceback:traceback@localhost:5432/traceback
+      QUEUE_DATABASE_URL: postgresql://traceback:traceback@localhost:5432/traceback
+      REDIS_URL: redis://localhost:6379/0
+      TEST_DATABASE_URL: postgresql+psycopg://traceback:traceback@localhost:5432/traceback_test
+      TEST_REDIS_URL: redis://localhost:6379/1
+      # Required settings that nothing in CI uses: obviously fake, never real credentials.
+      OPENAI_API_KEY: sk-ci-not-a-real-key
+      GOOGLE_CLIENT_ID: ci-google-client-id
+      GOOGLE_CLIENT_SECRET: ci-google-client-secret
+      GOOGLE_REDIRECT_URI: http://localhost:3000/connect/gmail/callback
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # setup-uv publishes no moving major tag (only exact versions), so it is pinned exactly.
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.x" # same minor as the Dockerfile
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Install dependencies (lockfile, dev group)
+        run: uv sync --frozen
+
+      - name: Generate throwaway app secrets
+        run: |
+          auth_secret=$(openssl rand -base64 48 | tr -d '\n')
+          internal_key=$(openssl rand -hex 32)
+          fernet_key=$(openssl rand -base64 32 | tr '+/' '-_')
+          for value in "$auth_secret" "$internal_key" "$fernet_key"; do echo "::add-mask::$value"; done
+          {
+            echo "AUTH_SECRET=$auth_secret"
+            echo "INTERNAL_API_KEY=$internal_key"
+            echo "ENCRYPTION_KEYS=$fernet_key"
+          } >> "$GITHUB_ENV"
+
+      - name: Ruff
+        run: uv run ruff check --output-format=github src tests eval
+
+      # A cold mypy run takes minutes: keep its cache between runs.
+      - uses: actions/cache@v6
+        with:
+          path: backend/.mypy_cache
+          key: mypy-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}-${{ github.sha }}
+          restore-keys: mypy-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}-
+
+      - name: Mypy
+        run: uv run mypy src tests eval
+
+      - name: Alembic has a single head
+        run: |
+          heads=$(uv run alembic heads)
+          echo "$heads"
+          count=$(printf '%s\n' "$heads" | grep -c '(head)' || true)
+          if [ "$count" -ne 1 ]; then
+            echo "::error::Alembic has $count heads, expected 1. Merge them with 'alembic merge heads'."
+            exit 1
+          fi
+
+      - name: Migrate a fresh database (release step)
+        run: |
+          uv run alembic upgrade head
+          uv run python scripts/apply_queue_schema.py
+
+      - name: Pytest
+        run: uv run pytest -ra
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      # Dummy values so the build has every variable it reads. Every page renders on request, so
+      # the build never calls the backend; API_URL points at a closed local port, so any call
+      # that slipped in would fail at once instead of reaching a real server.
+      API_URL: http://127.0.0.1:9
+      INTERNAL_API_KEY: ci-not-a-real-internal-key
+      AUTH_SECRET: ci-not-a-real-auth-secret-0123456789abcdef
+      GOOGLE_SIGNIN_CLIENT_ID: ci-google-signin-client-id
+      GOOGLE_SIGNIN_REDIRECT_URI: http://localhost:3000/auth/google/callback
+      NEXT_PUBLIC_WS_URL: ws://localhost:8000/ws/chat
+      # LOGFIRE_TOKEN and NEXT_PUBLIC_LOGFIRE_BROWSER stay unset: no traces are sent.
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Uses the pnpm version in package.json's packageManager field.
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: frontend/package.json
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24 # src/**/*.test.ts run as TypeScript directly, which needs Node 24
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm lint
+
+      # next-env.d.ts and the route types are generated (git-ignored); tsc needs them.
+      - name: Type-check
+        run: |
+          pnpm exec next typegen
+          pnpm exec tsc --noEmit
+
+      - name: Unit tests (CSP builder)
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+  docker:
+    name: Backend image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build the runtime image (not pushed)
+        uses: docker/build-push-action@v7
+        with:
+          context: backend
+          target: runtime
+          push: false
+          tags: traceback-backend:ci
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend

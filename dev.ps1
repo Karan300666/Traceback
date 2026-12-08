@@ -7,10 +7,13 @@ Short commands for the local Docker stack (docker-compose.yml). Same commands as
   .\dev.ps1 migrate            apply database migrations and the queue schema
   .\dev.ps1 test [pytest args] run pytest against the traceback_test database
   .\dev.ps1 check              ruff, mypy and pytest
+  .\dev.ps1 ci                 everything CI runs (.github/workflows/ci.yml): backend checks with
+                               the Alembic single-head check, backend image build, frontend lint,
+                               type-check, tests and build
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("up", "down", "logs", "migrate", "test", "check")]
+    [ValidateSet("up", "down", "logs", "migrate", "test", "check", "ci")]
     [string]$Command = "up",
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
     [string[]]$Rest = @()
@@ -39,5 +42,26 @@ switch ($Command) {
     "check" {
         # EXE002 is off: Docker Desktop shows files mounted from Windows as executable.
         Invoke-Compose run --rm --build tools sh -c "ruff check --ignore EXE002 src tests eval && mypy src tests eval && pytest"
+    }
+    "ci" {
+        Invoke-Compose run --rm --build tools sh -c "ruff check --ignore EXE002 src tests eval && mypy src tests eval && (alembic heads | grep -c head | grep -qx 1 || (echo 'Alembic has more than one head'; exit 1)) && pytest"
+        & docker build --target runtime -t traceback-backend:ci ./backend
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        # Locally, next build also reads frontend/.env.local; CI uses dummy values instead.
+        Push-Location frontend
+        try {
+            foreach ($step in @(
+                    @("install", "--frozen-lockfile"),
+                    @("lint"),
+                    @("exec", "next", "typegen"),
+                    @("exec", "tsc", "--noEmit"),
+                    @("test"),
+                    @("build"))) {
+                & pnpm @step
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+        }
+        finally { Pop-Location }
+        Write-Host "All CI checks passed."
     }
 }

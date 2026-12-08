@@ -15,7 +15,7 @@ citations and long-term memory.
 | backend | `uv run alembic upgrade head` | Apply migrations |
 | backend | `uv run pytest` / `uv run ruff check src tests eval` / `uv run mypy src tests eval` | Checks (tests use the local Postgres and Redis containers, see "Tests") |
 | backend | `uv run python -m eval.run` | Evaluation on the fake workspace, graded by an OpenAI model (README, "Evaluation"; costs money). Not part of Docker: it keeps its own setup and is run manually by the user; never change or run it unasked |
-| repo root | `.\dev.ps1 up\|down\|logs [service]\|migrate\|test [args]\|check` (or `make ...`, same commands) | Local Docker stack (below) |
+| repo root | `.\dev.ps1 up\|down\|logs [service]\|migrate\|test [args]\|check\|ci` (or `make ...`, same commands) | Local Docker stack (below); `ci` runs everything CI runs |
 | frontend | `pnpm dev` / `pnpm lint` / `pnpm build` / `pnpm test` | Dev server and checks (`pnpm test`: Node's built-in test runner on `src/**/*.test.ts`, no test library) |
 
 Never open, read or print `.env` files (`backend/.env`, `backend/.env.docker`, `frontend/.env.local`): they hold real secrets. Take variable names from `backend/.env.example`, `backend/.env.docker.example` and `backend/src/app/core/config.py`.
@@ -32,6 +32,21 @@ Never open, read or print `.env` files (`backend/.env`, `backend/.env.docker`, `
 ## Tests
 
 `tests/conftest.py` points the app at `traceback_test` in the local Postgres container and at Redis database 1 of the local Redis container, whatever `DATABASE_URL` and `REDIS_URL` say (defaults `localhost:5433` and `localhost:6380`; the `tools` service sets `TEST_DATABASE_URL` / `TEST_REDIS_URL` to the compose hosts). It refuses a non-local host or a database name not ending in `_test`. Every run drops and recreates the database and runs `alembic upgrade head` (the queue schema is not needed). Required settings get dummy values, so tests need no secrets. Tests never touch Neon or Upstash: keep it that way. `.\dev.ps1 test` runs them in a container; `uv run pytest` on the host works too while the stack is up.
+
+## CI (GitHub Actions)
+
+`.github/workflows/ci.yml` runs on every push and pull request to `main`. CI must be green before merging to `main`; run `.\dev.ps1 ci` (or `make ci`) before pushing. Three jobs, in parallel:
+
+- **Backend**: Python 3.12, `uv sync --frozen`, `ruff check src tests eval`, `mypy src tests eval` (cache kept between runs), a check that Alembic has exactly one head, `alembic upgrade head` plus `scripts/apply_queue_schema.py` on a fresh database, then `pytest -ra`. Postgres (`pgvector/pgvector:pg17`) and Redis (`redis:7-alpine`) are service containers on their standard ports; `TEST_DATABASE_URL` / `TEST_REDIS_URL` point at them.
+- **Frontend**: Node 24, pnpm from `packageManager`, `pnpm install --frozen-lockfile`, `pnpm lint`, `next typegen` + `tsc --noEmit`, `pnpm test`, `pnpm build`.
+- **Backend image**: builds the `runtime` target of `backend/Dockerfile` (not pushed; GitHub Actions build cache).
+
+Rules:
+- CI needs no repository secrets. Backend `AUTH_SECRET`, `INTERNAL_API_KEY` and `ENCRYPTION_KEYS` are generated per run (masked); every other credential is an obviously fake value in the workflow. Never add a real key to the workflow or to GitHub secrets for CI.
+- Tests must never reach OpenAI, Google, Notion, Jira, Resend or Logfire: fake them with `monkeypatch` (as `tests/test_llm_openai.py`, `test_email.py`, `test_account_deletion.py` do) or an `httpx.MockTransport`.
+- The frontend build gets dummy env values; `API_URL` points at a closed local port, so a page that fetched from the backend at build time would fail the build. Every page must stay rendered on request (see "Security headers").
+- A new required setting in `config.py` needs a dummy value in the workflow's backend `env` (and in `tests/conftest.py`). A new frontend env var read at build time needs one in the frontend job.
+- The eval benchmark (`backend/eval/run.py`) never runs in CI.
 
 ## Frontend environment (`frontend/.env.local`)
 

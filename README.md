@@ -1,5 +1,7 @@
 # Traceback
 
+[![CI](https://github.com/Karan300666/Traceback/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Karan300666/Traceback/actions/workflows/ci.yml)
+
 A workplace assistant that answers questions from your Gmail, Notion and Jira with verified
 citations and long-term memory. `backend/` is the FastAPI service and LangGraph agent,
 `frontend/` the Next.js app; see `CLAUDE.md` for setup and commands.

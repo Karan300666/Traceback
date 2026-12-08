@@ -6,8 +6,9 @@
 #   make migrate                 apply database migrations and the queue schema
 #   make test [args="-k jira"]   run pytest against the traceback_test database
 #   make check                   ruff, mypy and pytest
+#   make ci                      everything CI runs (.github/workflows/ci.yml)
 
-.PHONY: up down logs migrate test check
+.PHONY: up down logs migrate test check ci
 
 up:
 	docker compose up -d --build --wait api worker
@@ -28,3 +29,9 @@ test:
 # EXE002 is off: Docker Desktop shows files mounted from Windows as executable.
 check:
 	docker compose run --rm --build tools sh -c "ruff check --ignore EXE002 src tests eval && mypy src tests eval && pytest"
+
+# Locally, next build also reads frontend/.env.local; CI uses dummy values instead.
+ci:
+	docker compose run --rm --build tools sh -c "ruff check --ignore EXE002 src tests eval && mypy src tests eval && (alembic heads | grep -c head | grep -qx 1 || (echo 'Alembic has more than one head'; exit 1)) && pytest"
+	docker build --target runtime -t traceback-backend:ci ./backend
+	cd frontend && pnpm install --frozen-lockfile && pnpm lint && pnpm exec next typegen && pnpm exec tsc --noEmit && pnpm test && pnpm build
